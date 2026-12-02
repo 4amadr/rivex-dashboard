@@ -57,26 +57,12 @@ const fmtDateShort = (iso: string) => {
   return `${d}/${m}`;
 };
 
-const TECH_CUSTOM_LABELS: Record<string, string> = {
-  "6014": "tech manual venditore",
-  "4270": "tech de alto desempenho venditore",
-  "4269": "tech geral venditore",
-  "105201": "LP intermediações de negócios",
-  "107201": "gabriel gonçalves",
-  "123403": "Datateck 2",
-  "140401": "TC Representação",
-  "2520": "Conquista con",
-  "252001": "Conquista con",
-};
-
 function getTechDescription(
-  tech: number | string,
+  _tech: number | string,
   fallback?: string | null
 ): string {
-  const key = String(tech);
-  if (TECH_CUSTOM_LABELS[key]) return TECH_CUSTOM_LABELS[key];
   if (fallback && fallback.trim()) {
-    return fallback.length > 34 ? `${fallback.slice(0, 34)}…` : fallback;
+    return fallback.trim();
   }
   return "Uso geral";
 }

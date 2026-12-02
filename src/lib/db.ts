@@ -23,7 +23,8 @@ function getPool(): Pool {
     global.__rivexPgPool = new Pool({
       connectionString,
       ssl: { rejectUnauthorized: false },
-      max: 5,
+      max: 3,
+      idleTimeoutMillis: 10000,
     });
   }
   return global.__rivexPgPool;
@@ -54,104 +55,50 @@ function toIsoTimestamp(v: unknown): string {
 }
 
 const OPERADORAS_UNIFIED_SQL = `
-WITH historico_tech_counts AS (
+WITH de_para_equipes AS (
   SELECT
-    LOWER(btrim(cliente_nome)) AS nome_norm,
-    tech_cliente AS tech,
-    COUNT(*) AS freq
-  FROM resumo.vw_resumo_clientes
-  WHERE tech_cliente IS NOT NULL
-    AND tech_cliente <> 0
-    AND cliente_nome IS NOT NULL
-    AND btrim(cliente_nome) <> ''
-  GROUP BY LOWER(btrim(cliente_nome)), tech_cliente
+    dp.tech,
+    LOWER(btrim(eq)) AS equipe_norm
+  FROM clientes.de_para_tech dp
+  CROSS JOIN LATERAL unnest(dp.equipes_discador) AS eq
+  WHERE dp.tipo = 'particular'
 ),
-historico_tech_map AS (
-  SELECT DISTINCT ON (nome_norm)
-    nome_norm,
-    tech
-  FROM historico_tech_counts
-  ORDER BY nome_norm, freq DESC, tech ASC
-),
-clientes_com_tech AS (
+clientes_dedup AS (
   SELECT
-    COALESCE(
-      NULLIF(c.tech_cliente, 0),
-      m.tech,
-      CASE
-        WHEN btrim(c.cliente_nome) ~ '^[0-9]+#[0-9]+'
-        THEN (regexp_replace(substring(btrim(c.cliente_nome) FROM '^([0-9]+#[0-9]+)'), '#', '', 'g'))::integer
-        ELSE 0
-      END
-    ) AS effective_tech,
-    btrim(c.cliente_nome) AS cliente_nome,
+    e.tech,
+    e.equipe_norm,
     c.data,
     MAX(COALESCE(c.chamadas, 0))::integer AS chamadas,
     MAX(COALESCE(c.completas, 0))::integer AS completas,
     MAX(COALESCE(c.abandonadas, 0))::integer AS abandonadas,
     MAX(COALESCE(c.agressividade, 0::double precision)) AS agressividade
   FROM resumo.vw_resumo_clientes c
-  LEFT JOIN historico_tech_map m
-    ON LOWER(btrim(c.cliente_nome)) = m.nome_norm
-  WHERE c.cliente_nome IS NOT NULL AND btrim(c.cliente_nome) <> ''
-  GROUP BY 1, 2, 3
+  INNER JOIN de_para_equipes e
+    ON LOWER(btrim(c.cliente_nome)) = e.equipe_norm
+  GROUP BY e.tech, e.equipe_norm, c.data
 ),
 clientes_summary AS (
   SELECT
-    effective_tech AS tech,
+    tech,
     data,
     SUM(chamadas)::integer AS chamadas,
     SUM(completas)::integer AS completas,
     SUM(abandonadas)::integer AS abandonadas,
     AVG(NULLIF(agressividade, 0::double precision)) AS agressividade
-  FROM clientes_com_tech
-  WHERE effective_tech IS NOT NULL AND effective_tech <> 0
-  GROUP BY effective_tech, data
-),
-tech_label_ativos AS (
-  SELECT
-    effective_tech AS tech,
-    string_agg(DISTINCT cliente_nome, ', ' ORDER BY cliente_nome) AS cliente_nome
-  FROM clientes_com_tech
-  WHERE effective_tech IS NOT NULL
-    AND effective_tech <> 0
-    AND chamadas > 0
-  GROUP BY effective_tech
-),
-tech_label_todos AS (
-  SELECT
-    effective_tech AS tech,
-    string_agg(DISTINCT cliente_nome, ', ' ORDER BY cliente_nome) AS cliente_nome
-  FROM clientes_com_tech
-  WHERE effective_tech IS NOT NULL AND effective_tech <> 0
-  GROUP BY effective_tech
-),
-tech_label_canonico AS (
-  SELECT
-    t.tech,
-    COALESCE(a.cliente_nome, t.cliente_nome) AS cliente_nome
-  FROM tech_label_todos t
-  LEFT JOIN tech_label_ativos a ON a.tech = t.tech
+  FROM clientes_dedup
+  GROUP BY tech, data
 ),
 agentes_summary AS (
   SELECT
-    COALESCE(
-      NULLIF(a.tech, 0),
-      m.tech,
-      CASE
-        WHEN btrim(a.cliente_nome) ~ '^[0-9]+#[0-9]+'
-        THEN (regexp_replace(substring(btrim(a.cliente_nome) FROM '^([0-9]+#[0-9]+)'), '#', '', 'g'))::integer
-        ELSE 0
-      END
-    ) AS tech,
+    e.tech,
     a.data,
     COUNT(DISTINCT a.nome_agente)::bigint AS agentes_validos
   FROM resumo.vw_resumo_agentes a
-  LEFT JOIN historico_tech_map m
-    ON LOWER(btrim(a.cliente_nome)) = m.nome_norm
+  INNER JOIN de_para_equipes e
+    ON LOWER(btrim(a.cliente_nome)) = e.equipe_norm
   WHERE a.nome_agente NOT LIKE '%Gestor%'
     AND a.chamadas_agente > 4
-  GROUP BY 1, 2
+  GROUP BY e.tech, a.data
 ),
 operadoras_raw AS (
   SELECT
@@ -181,8 +128,8 @@ operadoras_raw AS (
 SELECT
   o.operadora,
   o.tech,
-  lc.cliente_nome,
-  (lc.cliente_nome IS NOT NULL) AS is_mapped,
+  COALESCE(dp.nome_exibicao, 'Uso geral') AS cliente_nome,
+  (COALESCE(dp.tipo, 'geral') = 'particular') AS is_mapped,
   o.data,
   o.custo AS custo_total,
   o.minutagem AS minutagem_total,
@@ -195,20 +142,19 @@ SELECT
   ROUND(o.custo * 1.0 / NULLIF(o.minutagem, 0::numeric), 4) AS custo_por_minuto,
   ROUND(o.custo * 1.0 / NULLIF(c.completas, 0)::numeric, 2) AS custo_por_completada,
   CASE
-    WHEN lc.cliente_nome IS NOT NULL
+    WHEN COALESCE(dp.tipo, 'geral') = 'particular'
      AND COALESCE(a.agentes_validos, 0::bigint) > 0
     THEN ROUND(o.custo * 1.0 / a.agentes_validos::numeric, 2)
     ELSE NULL
   END AS custo_pa,
   ROUND(o.custo * 1.0 / NULLIF(c.chamadas, 0)::numeric * COALESCE(c.abandonadas, 0)::numeric, 2) AS custo_desperdicado_abandono
 FROM operadoras_raw o
+LEFT JOIN clientes.de_para_tech dp
+  ON dp.tech = o.tech
 LEFT JOIN clientes_summary c
-  ON o.tech = c.tech AND o.data = c.data AND o.tech <> 0
-LEFT JOIN tech_label_canonico lc
-  ON o.tech = lc.tech AND o.tech <> 0
+  ON c.tech = o.tech AND c.data = o.data
 LEFT JOIN agentes_summary a
-  ON o.tech = a.tech AND o.data = a.data AND o.tech <> 0
-WHERE LOWER(COALESCE(lc.cliente_nome, '')) NOT LIKE '%cifraconsultoria%'
+  ON a.tech = o.tech AND a.data = o.data
 ORDER BY o.data ASC, o.operadora ASC, o.tech ASC;
 `;
 
