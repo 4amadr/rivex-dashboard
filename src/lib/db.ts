@@ -3,8 +3,7 @@ import type {
   DashboardPayload,
   DesempenhoPipelineRow,
   IndicadoresDesempenhoRow,
-  ResumoOperadoraRow,
-  VenditoreRow,
+  OperadoraRow,
 } from "./types";
 
 declare global {
@@ -54,32 +53,145 @@ function toIsoTimestamp(v: unknown): string {
   return "";
 }
 
+const OPERADORAS_UNIFIED_SQL = `
+WITH historico_tech_map AS (
+  SELECT
+    LOWER(btrim(cliente_nome)) AS nome_norm,
+    MAX(tech_cliente) AS tech
+  FROM resumo.vw_resumo_clientes
+  WHERE tech_cliente IS NOT NULL
+    AND tech_cliente <> 0
+    AND cliente_nome IS NOT NULL
+    AND btrim(cliente_nome) <> ''
+  GROUP BY LOWER(btrim(cliente_nome))
+),
+clientes_com_tech AS (
+  SELECT
+    COALESCE(
+      NULLIF(c.tech_cliente, 0),
+      m.tech,
+      CASE
+        WHEN btrim(c.cliente_nome) ~ '^[0-9]+#[0-9]+'
+        THEN (regexp_replace(substring(btrim(c.cliente_nome) FROM '^([0-9]+#[0-9]+)'), '#', '', 'g'))::integer
+        ELSE 0
+      END
+    ) AS effective_tech,
+    btrim(c.cliente_nome) AS cliente_nome,
+    c.data,
+    MAX(COALESCE(c.chamadas, 0))::integer AS chamadas,
+    MAX(COALESCE(c.completas, 0))::integer AS completas,
+    MAX(COALESCE(c.abandonadas, 0))::integer AS abandonadas,
+    MAX(COALESCE(c.agressividade, 0::double precision)) AS agressividade
+  FROM resumo.vw_resumo_clientes c
+  LEFT JOIN historico_tech_map m
+    ON LOWER(btrim(c.cliente_nome)) = m.nome_norm
+  WHERE c.cliente_nome IS NOT NULL AND btrim(c.cliente_nome) <> ''
+  GROUP BY 1, 2, 3
+),
+clientes_summary AS (
+  SELECT
+    effective_tech AS tech,
+    data,
+    string_agg(DISTINCT cliente_nome, ', ' ORDER BY cliente_nome) AS cliente_nome,
+    SUM(chamadas)::integer AS chamadas,
+    SUM(completas)::integer AS completas,
+    SUM(abandonadas)::integer AS abandonadas,
+    AVG(NULLIF(agressividade, 0::double precision)) AS agressividade
+  FROM clientes_com_tech
+  WHERE effective_tech IS NOT NULL AND effective_tech <> 0
+  GROUP BY effective_tech, data
+),
+tech_label_fallback AS (
+  SELECT
+    effective_tech AS tech,
+    string_agg(DISTINCT cliente_nome, ', ' ORDER BY cliente_nome) AS cliente_nome
+  FROM clientes_com_tech
+  WHERE effective_tech IS NOT NULL AND effective_tech <> 0
+  GROUP BY effective_tech
+),
+agentes_summary AS (
+  SELECT
+    COALESCE(
+      NULLIF(a.tech, 0),
+      m.tech,
+      CASE
+        WHEN btrim(a.cliente_nome) ~ '^[0-9]+#[0-9]+'
+        THEN (regexp_replace(substring(btrim(a.cliente_nome) FROM '^([0-9]+#[0-9]+)'), '#', '', 'g'))::integer
+        ELSE 0
+      END
+    ) AS tech,
+    a.data,
+    COUNT(DISTINCT a.nome_agente)::bigint AS agentes_validos
+  FROM resumo.vw_resumo_agentes a
+  LEFT JOIN historico_tech_map m
+    ON LOWER(btrim(a.cliente_nome)) = m.nome_norm
+  WHERE a.nome_agente NOT LIKE '%Gestor%'
+    AND a.chamadas_agente > 4
+  GROUP BY 1, 2
+),
+operadoras_raw AS (
+  SELECT
+    'Venditore'::text AS operadora,
+    tech,
+    data,
+    COALESCE(custo, 0::numeric) AS custo,
+    COALESCE(minutagem, 0::numeric) AS minutagem,
+    COALESCE(chamadas_tarifadas, 0)::integer AS chamadas_tarifadas
+  FROM dados_operadora.venditore
+  WHERE COALESCE(custo, 0::numeric) > 0::numeric
+     OR COALESCE(minutagem, 0::numeric) > 0::numeric
+
+  UNION ALL
+
+  SELECT
+    'Agitel'::text AS operadora,
+    tech,
+    data,
+    COALESCE(custo, 0::numeric) AS custo,
+    COALESCE(minutagem, 0::numeric) AS minutagem,
+    0::integer AS chamadas_tarifadas
+  FROM dados_operadora.dados_operadora_agitel
+  WHERE COALESCE(custo, 0::numeric) > 0::numeric
+     OR COALESCE(minutagem, 0::numeric) > 0::numeric
+)
+SELECT
+  o.operadora,
+  o.tech,
+  COALESCE(c.cliente_nome, lf.cliente_nome) AS cliente_nome,
+  (COALESCE(c.cliente_nome, lf.cliente_nome) IS NOT NULL) AS is_mapped,
+  o.data,
+  o.custo AS custo_total,
+  o.minutagem AS minutagem_total,
+  o.chamadas_tarifadas,
+  COALESCE(c.chamadas, 0)::integer AS chamadas_totais,
+  COALESCE(c.completas, 0)::integer AS chamadas_completas,
+  COALESCE(c.abandonadas, 0)::integer AS chamadas_abandonadas,
+  COALESCE(c.agressividade, 0::double precision) AS agressividade_configurada,
+  COALESCE(a.agentes_validos, 0::bigint) AS agentes_validos,
+  ROUND(o.custo * 1.0 / NULLIF(o.minutagem, 0::numeric), 4) AS custo_por_minuto,
+  ROUND(o.custo * 1.0 / NULLIF(c.completas, 0)::numeric, 2) AS custo_por_completada,
+  CASE
+    WHEN COALESCE(c.cliente_nome, lf.cliente_nome) IS NOT NULL
+     AND COALESCE(a.agentes_validos, 0::bigint) > 0
+    THEN ROUND(o.custo * 1.0 / a.agentes_validos::numeric, 2)
+    ELSE NULL
+  END AS custo_pa,
+  ROUND(o.custo * 1.0 / NULLIF(c.chamadas, 0)::numeric * COALESCE(c.abandonadas, 0)::numeric, 2) AS custo_desperdicado_abandono
+FROM operadoras_raw o
+LEFT JOIN clientes_summary c
+  ON o.tech = c.tech AND o.data = c.data AND o.tech <> 0
+LEFT JOIN tech_label_fallback lf
+  ON o.tech = lf.tech AND o.tech <> 0
+LEFT JOIN agentes_summary a
+  ON o.tech = a.tech AND o.data = a.data AND o.tech <> 0
+ORDER BY o.data ASC, o.operadora ASC, o.tech ASC;
+`;
+
 export async function loadDashboardData(): Promise<DashboardPayload> {
   const pool = getPool();
 
-  const [vendRes, opRes, discRes, pipRes] = await Promise.all([
-    pool.query(
-      `SELECT
-        tech, cliente_nome, data, custo_total, minutagem_total,
-        chamadas_totais, chamadas_completas, chamadas_abandonadas,
-        agressividade_configurada, agentes_validos, custo_por_minuto,
-        custo_por_completada, custo_por_agente_valido,
-        duracao_media_por_chamada, agressividade_por_agente_valido,
-        custo_por_agressividade, custo_desperdicado_abandono, chamadas_tarifadas
-      FROM resumo.view_op_venditore
-      ORDER BY data ASC, tech ASC, cliente_nome ASC`
-    ),
-    pool.query(
-      `SELECT
-        tech, cliente_nome, data, custo_total, minutagem_total,
-        chamadas_totais, chamadas_completas, chamadas_abandonadas,
-        agressividade_configurada, agentes_validos, custo_por_minuto,
-        custo_por_completada, custo_por_agente_valido,
-        duracao_media_por_chamada, agressividade_por_agente_valido,
-        custo_por_agressividade, custo_desperdicado_abandono
-      FROM resumo.vw_resumo_operadora
-      ORDER BY data ASC, tech ASC, cliente_nome ASC`
-    ),
+  const [opRes, discRes, pipRes] = await Promise.all([
+    pool.query(OPERADORAS_UNIFIED_SQL),
     pool.query(
       `SELECT
         tech_cliente, cliente_nome, data, chamadas, completas, recusadas,
@@ -98,12 +210,15 @@ export async function loadDashboardData(): Promise<DashboardPayload> {
     ),
   ]);
 
-  const venditore: VenditoreRow[] = vendRes.rows.map((r) => ({
+  const operadoras: OperadoraRow[] = opRes.rows.map((r) => ({
+    operadora: String(r.operadora ?? ""),
     tech: toNum(r.tech),
     cliente_nome: r.cliente_nome ?? null,
+    is_mapped: Boolean(r.is_mapped),
     data: toIsoDate(r.data),
     custo_total: toNum(r.custo_total),
     minutagem_total: toNum(r.minutagem_total),
+    chamadas_tarifadas: toNum(r.chamadas_tarifadas),
     chamadas_totais: toNum(r.chamadas_totais),
     chamadas_completas: toNum(r.chamadas_completas),
     chamadas_abandonadas: toNum(r.chamadas_abandonadas),
@@ -111,33 +226,11 @@ export async function loadDashboardData(): Promise<DashboardPayload> {
     agentes_validos: toNum(r.agentes_validos),
     custo_por_minuto: toNullableNum(r.custo_por_minuto),
     custo_por_completada: toNullableNum(r.custo_por_completada),
-    custo_por_agente_valido: toNullableNum(r.custo_por_agente_valido),
-    duracao_media_por_chamada: toNullableNum(r.duracao_media_por_chamada),
-    agressividade_por_agente_valido: toNullableNum(r.agressividade_por_agente_valido),
-    custo_por_agressividade: toNullableNum(r.custo_por_agressividade),
+    custo_pa: toNullableNum(r.custo_pa),
     custo_desperdicado_abandono: toNullableNum(r.custo_desperdicado_abandono),
-    chamadas_tarifadas: toNum(r.chamadas_tarifadas),
   }));
 
-  const operadoras: ResumoOperadoraRow[] = opRes.rows.map((r) => ({
-    tech: toNum(r.tech),
-    cliente_nome: r.cliente_nome ?? null,
-    data: toIsoDate(r.data),
-    custo_total: toNum(r.custo_total),
-    minutagem_total: toNum(r.minutagem_total),
-    chamadas_totais: toNum(r.chamadas_totais),
-    chamadas_completas: toNum(r.chamadas_completas),
-    chamadas_abandonadas: toNum(r.chamadas_abandonadas),
-    agressividade_configurada: toNum(r.agressividade_configurada),
-    agentes_validos: toNum(r.agentes_validos),
-    custo_por_minuto: toNullableNum(r.custo_por_minuto),
-    custo_por_completada: toNullableNum(r.custo_por_completada),
-    custo_por_agente_valido: toNullableNum(r.custo_por_agente_valido),
-    duracao_media_por_chamada: toNullableNum(r.duracao_media_por_chamada),
-    agressividade_por_agente_valido: toNullableNum(r.agressividade_por_agente_valido),
-    custo_por_agressividade: toNullableNum(r.custo_por_agressividade),
-    custo_desperdicado_abandono: toNullableNum(r.custo_desperdicado_abandono),
-  }));
+  const operadorasDisponiveis = [...new Set(operadoras.map((r) => r.operadora))].sort();
 
   const discadores: IndicadoresDesempenhoRow[] = discRes.rows.map((r) => ({
     tech_cliente: toNum(r.tech_cliente),
@@ -168,8 +261,8 @@ export async function loadDashboardData(): Promise<DashboardPayload> {
   }));
 
   return {
-    venditore,
     operadoras,
+    operadorasDisponiveis,
     discadores,
     pipelines,
     carregadoEm: new Date().toISOString(),

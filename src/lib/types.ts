@@ -1,30 +1,12 @@
-export interface VenditoreRow {
+export interface OperadoraRow {
+  operadora: string;
   tech: number;
   cliente_nome: string | null;
+  is_mapped: boolean;
   data: string;
   custo_total: number;
   minutagem_total: number;
-  chamadas_totais: number;
-  chamadas_completas: number;
-  chamadas_abandonadas: number;
-  agressividade_configurada: number;
-  agentes_validos: number;
-  custo_por_minuto: number | null;
-  custo_por_completada: number | null;
-  custo_por_agente_valido: number | null;
-  duracao_media_por_chamada: number | null;
-  agressividade_por_agente_valido: number | null;
-  custo_por_agressividade: number | null;
-  custo_desperdicado_abandono: number | null;
   chamadas_tarifadas: number;
-}
-
-export interface ResumoOperadoraRow {
-  tech: number;
-  cliente_nome: string | null;
-  data: string;
-  custo_total: number;
-  minutagem_total: number;
   chamadas_totais: number;
   chamadas_completas: number;
   chamadas_abandonadas: number;
@@ -32,10 +14,7 @@ export interface ResumoOperadoraRow {
   agentes_validos: number;
   custo_por_minuto: number | null;
   custo_por_completada: number | null;
-  custo_por_agente_valido: number | null;
-  duracao_media_por_chamada: number | null;
-  agressividade_por_agente_valido: number | null;
-  custo_por_agressividade: number | null;
+  custo_pa: number | null;
   custo_desperdicado_abandono: number | null;
 }
 
@@ -68,8 +47,8 @@ export interface DesempenhoPipelineRow {
 }
 
 export interface DashboardPayload {
-  venditore: VenditoreRow[];
-  operadoras: ResumoOperadoraRow[];
+  operadoras: OperadoraRow[];
+  operadorasDisponiveis: string[];
   discadores: IndicadoresDesempenhoRow[];
   pipelines: DesempenhoPipelineRow[];
   carregadoEm: string;
