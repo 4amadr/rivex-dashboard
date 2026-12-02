@@ -555,7 +555,7 @@ function OperadorasPanel({
     return filtered
       .filter((r) => {
         if (!q) return true;
-        const cli = (r.cliente_nome ?? "Sem cliente").toLowerCase();
+        const cli = (r.cliente_nome ?? "Uso geral").toLowerCase();
         return (
           r.data.includes(q) ||
           fmtDateBR(r.data).includes(q) ||
@@ -592,7 +592,7 @@ function OperadorasPanel({
           r.data,
           r.operadora,
           r.tech,
-          `"${r.cliente_nome ?? "Sem cliente"}"`,
+          `"${r.cliente_nome ?? "Uso geral"}"`,
           r.is_mapped ? "Sim" : "Não",
           r.custo_total,
           r.minutagem_total,
@@ -703,7 +703,7 @@ function OperadorasPanel({
                   ? label.length > 34
                     ? `${label.slice(0, 34)}…`
                     : label
-                  : "Geral / Sem mapeamento";
+                  : "Uso geral";
                 return (
                   <option key={tech} value={tech}>
                     Tech {tech} — {shortLabel}
@@ -834,7 +834,7 @@ function OperadorasPanel({
                       <span className="text-slate-400 ml-1.5">
                         {t.clients.size > 0
                           ? [...t.clients].slice(0, 2).join(", ")
-                          : "Sem cliente"}
+                          : "Uso geral"}
                       </span>
                     </span>
                     <span className="tabular-nums font-semibold text-slate-100 shrink-0">
@@ -920,7 +920,7 @@ function OperadorasPanel({
                     </td>
                     <td className="py-2 px-3 max-w-[200px] truncate">
                       {r.cliente_nome ?? (
-                        <span className="text-slate-500">Sem cliente</span>
+                        <span className="text-slate-400">Uso geral</span>
                       )}
                     </td>
                     <td className="py-2 px-3 text-right font-medium text-slate-100">
