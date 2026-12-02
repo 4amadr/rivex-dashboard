@@ -364,7 +364,6 @@ function OperadorasPanel({
   );
   const [onlyMapped, setOnlyMapped] = useState(false);
   const [techFilter, setTechFilter] = useState("ALL");
-  const [clientFilter, setClientFilter] = useState("ALL");
   const [metric, setMetric] = useState<TrendMetric>("custo");
   const [search, setSearch] = useState("");
 
@@ -390,43 +389,35 @@ function OperadorasPanel({
   const handleSelectOp = (op: string) => {
     setSelectedOp(op);
     setTechFilter("ALL");
-    setClientFilter("ALL");
     const scoped = op === "ALL" ? rows : rows.filter((r) => r.operadora === op);
     const dates = scoped.map((r) => r.data).filter(Boolean).sort();
     setDateStart(dates[0] ?? "2026-01-01");
     setDateEnd(dates[dates.length - 1] ?? "2026-12-31");
   };
 
-  const techs = useMemo(
-    () =>
-      [...new Set(opScopedRows.map((r) => String(r.tech)))].sort(
-        (a, b) => Number(a) - Number(b)
-      ),
-    [opScopedRows]
-  );
-
-  const clients = useMemo(
-    () =>
-      [
-        ...new Set(
-          opScopedRows.map((r) => (r.cliente_nome ?? "Sem cliente").trim())
-        ),
-      ].sort((a, b) => a.localeCompare(b)),
-    [opScopedRows]
-  );
+  const techs = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const r of opScopedRows) {
+      const k = String(r.tech);
+      if (!map.has(k) || (!map.get(k) && r.cliente_nome)) {
+        map.set(k, r.cliente_nome);
+      }
+    }
+    return [...map.entries()]
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([tech, label]) => ({ tech, label }));
+  }, [opScopedRows]);
 
   const filtered = useMemo(() => {
     return opScopedRows.filter((r) => {
-      const cli = (r.cliente_nome ?? "Sem cliente").trim();
       return (
         (!dateStart || r.data >= dateStart) &&
         (!dateEnd || r.data <= dateEnd) &&
         (!onlyMapped || r.is_mapped) &&
-        (techFilter === "ALL" || String(r.tech) === techFilter) &&
-        (clientFilter === "ALL" || cli === clientFilter)
+        (techFilter === "ALL" || String(r.tech) === techFilter)
       );
     });
-  }, [opScopedRows, dateStart, dateEnd, onlyMapped, techFilter, clientFilter]);
+  }, [opScopedRows, dateStart, dateEnd, onlyMapped, techFilter]);
 
   const agg = useMemo(() => {
     let custo = 0;
@@ -672,7 +663,7 @@ function OperadorasPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end pt-2 border-t border-slate-800/80">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
               Data inicial
@@ -706,27 +697,19 @@ function OperadorasPanel({
               onChange={(e) => setTechFilter(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
             >
-              <option value="ALL">Todos ({techs.length})</option>
-              {techs.map((t) => (
-                <option key={t} value={t}>
-                  Tech {t}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Cliente</label>
-            <select
-              value={clientFilter}
-              onChange={(e) => setClientFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-            >
-              <option value="ALL">Todos ({clients.length})</option>
-              {clients.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
+              <option value="ALL">Todos os techs ({techs.length})</option>
+              {techs.map(({ tech, label }) => {
+                const shortLabel = label
+                  ? label.length > 34
+                    ? `${label.slice(0, 34)}…`
+                    : label
+                  : "Geral / Sem mapeamento";
+                return (
+                  <option key={tech} value={tech}>
+                    Tech {tech} — {shortLabel}
+                  </option>
+                );
+              })}
             </select>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -745,7 +728,6 @@ function OperadorasPanel({
                 setDateStart(bounds.min);
                 setDateEnd(bounds.max);
                 setTechFilter("ALL");
-                setClientFilter("ALL");
                 setOnlyMapped(false);
               }}
               className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
