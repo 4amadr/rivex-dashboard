@@ -57,6 +57,37 @@ const fmtDateShort = (iso: string) => {
   return `${d}/${m}`;
 };
 
+const TECH_CUSTOM_LABELS: Record<string, string> = {
+  "6014": "tech manual venditore",
+  "4270": "tech de alto desempenho venditore",
+  "4269": "tech geral venditore",
+  "105201": "LP intermediações de negócios",
+  "107201": "gabriel gonçalves",
+  "123403": "Datateck 2",
+  "140401": "TC Representação",
+  "2520": "Conquista con",
+  "252001": "Conquista con",
+};
+
+function getTechDescription(
+  tech: number | string,
+  fallback?: string | null
+): string {
+  const key = String(tech);
+  if (TECH_CUSTOM_LABELS[key]) return TECH_CUSTOM_LABELS[key];
+  if (fallback && fallback.trim()) {
+    return fallback.length > 34 ? `${fallback.slice(0, 34)}…` : fallback;
+  }
+  return "Uso geral";
+}
+
+function formatTechWithLabel(
+  tech: number | string,
+  fallback?: string | null
+): string {
+  return `tech ${tech} (${getTechDescription(tech, fallback)})`;
+}
+
 function KpiCard({
   label,
   value,
@@ -362,7 +393,6 @@ function OperadorasPanel({
   const [selectedOp, setSelectedOp] = useState<string>(
     operadorasDisponiveis.includes("Venditore") ? "Venditore" : "ALL"
   );
-  const [onlyMapped, setOnlyMapped] = useState(false);
   const [techFilter, setTechFilter] = useState("ALL");
   const [metric, setMetric] = useState<TrendMetric>("custo");
   const [search, setSearch] = useState("");
@@ -413,11 +443,10 @@ function OperadorasPanel({
       return (
         (!dateStart || r.data >= dateStart) &&
         (!dateEnd || r.data <= dateEnd) &&
-        (!onlyMapped || r.is_mapped) &&
         (techFilter === "ALL" || String(r.tech) === techFilter)
       );
     });
-  }, [opScopedRows, dateStart, dateEnd, onlyMapped, techFilter]);
+  }, [opScopedRows, dateStart, dateEnd, techFilter]);
 
   const agg = useMemo(() => {
     let custo = 0;
@@ -555,13 +584,13 @@ function OperadorasPanel({
     return filtered
       .filter((r) => {
         if (!q) return true;
-        const cli = (r.cliente_nome ?? "Uso geral").toLowerCase();
+        const techLabel = formatTechWithLabel(r.tech, r.cliente_nome).toLowerCase();
         return (
           r.data.includes(q) ||
           fmtDateBR(r.data).includes(q) ||
           r.operadora.toLowerCase().includes(q) ||
           String(r.tech).includes(q) ||
-          cli.includes(q)
+          techLabel.includes(q)
         );
       })
       .slice()
@@ -573,8 +602,7 @@ function OperadorasPanel({
       "data",
       "operadora",
       "tech",
-      "cliente_nome",
-      "tech_mapeada",
+      "tech_descricao",
       "custo_total",
       "minutagem_total",
       "custo_por_minuto",
@@ -592,8 +620,7 @@ function OperadorasPanel({
           r.data,
           r.operadora,
           r.tech,
-          `"${r.cliente_nome ?? "Uso geral"}"`,
-          r.is_mapped ? "Sim" : "Não",
+          `"${formatTechWithLabel(r.tech, r.cliente_nome)}"`,
           r.custo_total,
           r.minutagem_total,
           r.custo_por_minuto ?? "",
@@ -663,7 +690,7 @@ function OperadorasPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-2 border-t border-slate-800/80">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
               Data inicial
@@ -690,47 +717,30 @@ function OperadorasPanel({
               className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">Tech</label>
-            <select
-              value={techFilter}
-              onChange={(e) => setTechFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-            >
-              <option value="ALL">Todos os techs ({techs.length})</option>
-              {techs.map(({ tech, label }) => {
-                const shortLabel = label
-                  ? label.length > 34
-                    ? `${label.slice(0, 34)}…`
-                    : label
-                  : "Uso geral";
-                return (
+          <div className="flex items-end gap-2">
+            <div className="flex-1 min-w-0">
+              <label className="block text-xs text-slate-400 mb-1">Tech</label>
+              <select
+                value={techFilter}
+                onChange={(e) => setTechFilter(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
+              >
+                <option value="ALL">Todos os techs ({techs.length})</option>
+                {techs.map(({ tech, label }) => (
                   <option key={tech} value={tech}>
-                    Tech {tech} — {shortLabel}
+                    {formatTechWithLabel(tech, label)}
                   </option>
-                );
-              })}
-            </select>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={onlyMapped}
-                onChange={(e) => setOnlyMapped(e.target.checked)}
-                className="accent-amber-400 w-3.5 h-3.5"
-              />
-              <span>Só techs mapeadas</span>
-            </label>
+                ))}
+              </select>
+            </div>
             <button
               type="button"
               onClick={() => {
                 setDateStart(bounds.min);
                 setDateEnd(bounds.max);
                 setTechFilter("ALL");
-                setOnlyMapped(false);
               }}
-              className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 shrink-0"
             >
               Limpar
             </button>
@@ -832,9 +842,7 @@ function OperadorasPanel({
                         </span>
                       )}
                       <span className="text-slate-400 ml-1.5">
-                        {t.clients.size > 0
-                          ? [...t.clients].slice(0, 2).join(", ")
-                          : "Uso geral"}
+                        ({getTechDescription(t.tech, t.clients.size > 0 ? [...t.clients].join(", ") : null)})
                       </span>
                     </span>
                     <span className="tabular-nums font-semibold text-slate-100 shrink-0">
@@ -878,7 +886,7 @@ function OperadorasPanel({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar data, operadora, tech ou cliente..."
+              placeholder="Buscar data, operadora ou tech..."
               className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100 w-full sm:w-64"
             />
           </div>
@@ -889,7 +897,6 @@ function OperadorasPanel({
                   <th className="py-2.5 px-3 font-medium">Data</th>
                   <th className="py-2.5 px-3 font-medium">Operadora</th>
                   <th className="py-2.5 px-3 font-medium">Tech</th>
-                  <th className="py-2.5 px-3 font-medium">Cliente</th>
                   <th className="py-2.5 px-3 font-medium text-right">Custo</th>
                   <th className="py-2.5 px-3 font-medium text-right">Minutagem</th>
                   <th className="py-2.5 px-3 font-medium text-right">R$/Min</th>
@@ -915,13 +922,13 @@ function OperadorasPanel({
                         {r.operadora}
                       </span>
                     </td>
-                    <td className="py-2 px-3 font-mono font-semibold text-slate-200">
-                      {r.tech}
-                    </td>
-                    <td className="py-2 px-3 max-w-[200px] truncate">
-                      {r.cliente_nome ?? (
-                        <span className="text-slate-400">Uso geral</span>
-                      )}
+                    <td className="py-2 px-3 max-w-[260px] truncate">
+                      <span className="font-mono font-semibold text-slate-200">
+                        {r.tech}
+                      </span>{" "}
+                      <span className="text-slate-400">
+                        ({getTechDescription(r.tech, r.cliente_nome)})
+                      </span>
                     </td>
                     <td className="py-2 px-3 text-right font-medium text-slate-100">
                       {fmtBRL(r.custo_total)}
@@ -944,7 +951,7 @@ function OperadorasPanel({
                 ))}
                 {searchedRows.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
                       Nenhum registro encontrado.
                     </td>
                   </tr>
