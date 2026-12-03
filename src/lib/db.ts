@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import type {
   DashboardPayload,
   DesempenhoPipelineRow,
+  EquipeTechParticular,
   IndicadoresDesempenhoRow,
   OperadoraRow,
 } from "./types";
@@ -15,14 +16,18 @@ function getPool(): Pool {
   const connectionString = process.env.DATABASE_URL?.trim();
   if (!connectionString) {
     throw new Error(
-      "DATABASE_URL não configurada. Defina a variável de ambiente com a string do Supabase Session Pooler."
+      "DATABASE_URL não configurada. Defina a variável de ambiente com a string de conexão PostgreSQL."
     );
   }
 
   if (!global.__rivexPgPool) {
+    const useSsl =
+      !/sslmode=disable/i.test(connectionString) &&
+      /sslmode=require|supabase/i.test(connectionString);
+
     global.__rivexPgPool = new Pool({
       connectionString,
-      ssl: { rejectUnauthorized: false },
+      ssl: useSsl ? { rejectUnauthorized: false } : false,
       max: 3,
       idleTimeoutMillis: 10000,
     });
@@ -161,7 +166,7 @@ ORDER BY o.data ASC, o.operadora ASC, o.tech ASC;
 export async function loadDashboardData(): Promise<DashboardPayload> {
   const pool = getPool();
 
-  const [opRes, discRes, pipRes] = await Promise.all([
+  const [opRes, discRes, pipRes, deParaRes] = await Promise.all([
     pool.query(OPERADORAS_UNIFIED_SQL),
     pool.query(
       `SELECT
@@ -180,7 +185,27 @@ export async function loadDashboardData(): Promise<DashboardPayload> {
       FROM indicadores.desempenho_pipeline
       ORDER BY data DESC, criado_em DESC, pipeline_nome ASC`
     ),
+    pool.query(
+      `SELECT
+        dp.tech,
+        dp.nome_exibicao,
+        LOWER(btrim(eq)) AS equipe_norm
+      FROM clientes.de_para_tech dp
+      CROSS JOIN LATERAL unnest(dp.equipes_discador) AS eq
+      WHERE dp.tipo = 'particular'`
+    ),
   ]);
+
+  const equipeTechParticular: Record<string, EquipeTechParticular> = {};
+  for (const r of deParaRes.rows) {
+    const eq = String(r.equipe_norm ?? "").trim().toLowerCase();
+    if (eq) {
+      equipeTechParticular[eq] = {
+        tech: toNum(r.tech),
+        nome_exibicao: String(r.nome_exibicao ?? ""),
+      };
+    }
+  }
 
   const operadoras: OperadoraRow[] = opRes.rows.map((r) => ({
     operadora: String(r.operadora ?? ""),
@@ -237,6 +262,7 @@ export async function loadDashboardData(): Promise<DashboardPayload> {
     operadorasDisponiveis,
     discadores,
     pipelines,
+    equipeTechParticular,
     carregadoEm: new Date().toISOString(),
   };
 }

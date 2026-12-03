@@ -2,23 +2,20 @@
 
 import React, { useMemo, useState } from "react";
 import {
-  Activity,
-  CheckCircle2,
   Download,
   PhoneCall,
   RefreshCw,
   Server,
-  XCircle,
+  Users,
 } from "lucide-react";
 import type {
   DashboardPayload,
-  DesempenhoPipelineRow,
+  EquipeTechParticular,
   IndicadoresDesempenhoRow,
   OperadoraRow,
 } from "@/lib/types";
 
-type TabId = "operadoras" | "discadores" | "pipelines";
-type TrendMetric = "custo" | "custoPa" | "minutagem" | "chamadas";
+type TabId = "operadoras" | "discador" | "operadores";
 
 interface Props {
   initialData: DashboardPayload;
@@ -57,6 +54,42 @@ const fmtDateShort = (iso: string) => {
   return `${d}/${m}`;
 };
 
+const MESES_PT = [
+  "Janeiro",
+  "Fevereiro",
+  "Março",
+  "Abril",
+  "Maio",
+  "Junho",
+  "Julho",
+  "Agosto",
+  "Setembro",
+  "Outubro",
+  "Novembro",
+  "Dezembro",
+];
+
+function fmtMonthLabel(ym: string): string {
+  if (!ym || ym === "ALL" || ym.length < 7) return "Todos os meses";
+  const [y, m] = ym.split("-");
+  const idx = Number(m) - 1;
+  const nome = MESES_PT[idx] ?? m;
+  return `${nome}/${y}`;
+}
+
+function getMonthKey(isoDate: string): string {
+  return isoDate && isoDate.length >= 7 ? isoDate.slice(0, 7) : "";
+}
+
+function extractMonths(dates: string[]): string[] {
+  const set = new Set<string>();
+  for (const d of dates) {
+    const mk = getMonthKey(d);
+    if (mk) set.add(mk);
+  }
+  return [...set].sort().reverse();
+}
+
 function getTechDescription(
   _tech: number | string,
   fallback?: string | null
@@ -69,9 +102,13 @@ function getTechDescription(
 
 function formatTechWithLabel(
   tech: number | string,
-  fallback?: string | null
+  fallback?: string | null,
+  isMapped?: boolean
 ): string {
-  return `tech ${tech} (${getTechDescription(tech, fallback)})`;
+  const tipoTag =
+    isMapped === true ? "Particular" : isMapped === false ? "Geral" : "";
+  const desc = getTechDescription(tech, fallback);
+  return tipoTag ? `tech ${tech} (${desc} · ${tipoTag})` : `tech ${tech} (${desc})`;
 }
 
 function KpiCard({
@@ -79,14 +116,22 @@ function KpiCard({
   value,
   sub,
   dotColor,
+  highlight = false,
 }: {
   label: string;
   value: string;
   sub: string;
   dotColor: string;
+  highlight?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 flex flex-col justify-between min-w-0">
+    <div
+      className={`rounded-xl border p-4 flex flex-col justify-between min-w-0 ${
+        highlight
+          ? "border-amber-500/40 bg-amber-950/20"
+          : "border-slate-800 bg-slate-900/90"
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-slate-400 truncate">
           {label}
@@ -103,153 +148,101 @@ function KpiCard({
   );
 }
 
-interface DailyPoint {
+interface GenericChartPoint {
   data: string;
-  custo: number;
-  custoPa: number;
-  minutagem: number;
-  chamadas: number;
-  completas: number;
-  agentesPa: number;
+  value: number;
+  tooltipLines: { label: string; value: string; accent?: string }[];
 }
 
-function DailyBarChart({
-  series,
-  metric,
-  onMetricChange,
-  showCostOption = true,
+function InteractiveBarChart({
+  title,
+  subtitle,
+  monthTotalLabel,
+  monthTotalValue,
+  points,
+  color,
+  formatY,
+  formatValue,
+  metricSelector,
 }: {
-  series: DailyPoint[];
-  metric: TrendMetric;
-  onMetricChange: (m: TrendMetric) => void;
-  showCostOption?: boolean;
+  title: string;
+  subtitle: string;
+  monthTotalLabel: string;
+  monthTotalValue: string;
+  points: GenericChartPoint[];
+  color: string;
+  formatY: (v: number) => string;
+  formatValue: (v: number) => string;
+  metricSelector?: React.ReactNode;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  if (series.length === 0) {
+  if (points.length === 0) {
     return (
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-6 text-center text-xs text-slate-400">
-        Nenhum dado disponível para o período selecionado.
+        Nenhum dado com consumo/movimento disponível para o filtro selecionado.
       </div>
     );
   }
 
-  const activeMetric: TrendMetric =
-    !showCostOption && (metric === "custo" || metric === "custoPa" || metric === "minutagem")
-      ? "chamadas"
-      : metric;
-  const values = series.map((s) => s[activeMetric]);
-  const maxVal = Math.max(...values, 1);
-  const nonZeroValues =
-    activeMetric === "custoPa" ? values.filter((v) => v > 0) : values;
+  const values = points.map((p) => p.value);
+  const maxVal = Math.max(...values, 0.0001);
+  const nonZero = values.filter((v) => v > 0);
   const avgVal =
-    nonZeroValues.length > 0
-      ? nonZeroValues.reduce((a, b) => a + b, 0) / nonZeroValues.length
+    nonZero.length > 0
+      ? nonZero.reduce((a, b) => a + b, 0) / nonZero.length
       : 0;
 
-  const width = Math.max(660, series.length * 32 + 84);
-  const height = 220;
-  const padL = 72;
-  const padR = 20;
-  const padT = 16;
-  const padB = 34;
+  const width = Math.max(680, points.length * 36 + 96);
+  const height = 240;
+  const padL = 78;
+  const padR = 24;
+  const padT = 22;
+  const padB = 36;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
-  const step = plotW / series.length;
-  const barW = Math.max(10, Math.min(24, step * 0.62));
+  const step = plotW / points.length;
+  const barW = Math.max(12, Math.min(28, step * 0.62));
 
-  const formatY = (v: number) =>
-    activeMetric === "custo" || activeMetric === "custoPa"
-      ? fmtBRL(v)
-      : fmtNum(v, 0);
-  const barColor =
-    activeMetric === "custo"
-      ? "#38bdf8"
-      : activeMetric === "custoPa"
-      ? "#f59e0b"
-      : activeMetric === "minutagem"
-      ? "#34d399"
-      : "#a78bfa";
-
+  const safeIdx =
+    hoveredIdx !== null && hoveredIdx < points.length ? hoveredIdx : null;
   const activePoint =
-    hoveredIdx !== null && series[hoveredIdx]
-      ? series[hoveredIdx]
-      : series[series.length - 1];
+    safeIdx !== null ? points[safeIdx] : points[points.length - 1];
+  const prevPoint =
+    safeIdx !== null && safeIdx > 0 ? points[safeIdx - 1] : null;
+  const deltaPct =
+    prevPoint && prevPoint.value > 0
+      ? ((activePoint.value - prevPoint.value) / prevPoint.value) * 100
+      : null;
 
   const avgY = padT + plotH * (1 - avgVal / maxVal);
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-100">
-            Evolução Diária
-          </h2>
-          <p className="text-xs text-slate-400">
-            Passe o cursor ou toque nas barras para inspecionar os números do dia
-          </p>
+          <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
+          <p className="text-xs text-slate-400">{subtitle}</p>
         </div>
-        <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
-          {showCostOption && (
-            <button
-              type="button"
-              onClick={() => onMetricChange("custo")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                activeMetric === "custo"
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Custo (R$)
-            </button>
-          )}
-          {showCostOption && (
-            <button
-              type="button"
-              onClick={() => onMetricChange("custoPa")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                activeMetric === "custoPa"
-                  ? "bg-amber-400 text-slate-950"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Custo PA
-            </button>
-          )}
-          {showCostOption && (
-            <button
-              type="button"
-              onClick={() => onMetricChange("minutagem")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                activeMetric === "minutagem"
-                  ? "bg-emerald-500 text-slate-950"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Minutagem
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onMetricChange("chamadas")}
-            className={`px-2.5 py-1 rounded-md font-medium transition ${
-              activeMetric === "chamadas"
-                ? "bg-violet-400 text-slate-950"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Chamadas
-          </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-right">
+            <div className="text-[11px] text-sky-300/90">{monthTotalLabel}</div>
+            <div className="text-sm font-semibold text-sky-200 tabular-nums">
+              {monthTotalValue}
+            </div>
+          </div>
+          {metricSelector}
         </div>
       </div>
 
-      <div className="w-full overflow-x-auto">
-        <div className="min-w-[540px]">
+      <div className="relative w-full overflow-x-auto">
+        <div className="min-w-[560px] relative">
           <svg
             viewBox={`0 0 ${width} ${height}`}
             className="w-full h-auto block"
             role="img"
-            aria-label="Gráfico de evolução diária"
+            aria-label={title}
+            onMouseLeave={() => setHoveredIdx(null)}
           >
             {[0, 1, 2, 3, 4].map((i) => {
               const y = padT + (plotH * i) / 4;
@@ -269,7 +262,7 @@ function DailyBarChart({
                     y={y + 4}
                     textAnchor="end"
                     fill="#94a3b8"
-                    fontSize="12"
+                    fontSize="11"
                   >
                     {formatY(val)}
                   </text>
@@ -277,38 +270,58 @@ function DailyBarChart({
               );
             })}
 
-            {series.map((s, idx) => {
-              const val = s[activeMetric];
-              const bh = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
+            {points.map((p, idx) => {
+              const bh = p.value > 0 ? Math.max(3, (p.value / maxVal) * plotH) : 0;
               const x = padL + idx * step + (step - barW) / 2;
               const y = padT + plotH - bh;
+              const isHovered = safeIdx === idx;
               const showLabel =
-                series.length <= 16 || idx % 2 === 0 || idx === series.length - 1;
+                points.length <= 18 || idx % 2 === 0 || idx === points.length - 1;
               return (
                 <g
-                  key={s.data}
+                  key={p.data}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onClick={() => setHoveredIdx(idx)}
                   className="cursor-pointer"
                 >
+                  <rect
+                    x={padL + idx * step}
+                    y={padT}
+                    width={step}
+                    height={plotH}
+                    fill="transparent"
+                  />
                   <rect
                     x={x}
                     y={y}
                     width={barW}
                     height={bh}
                     rx={3}
-                    fill={barColor}
-                    opacity={hoveredIdx === null || hoveredIdx === idx ? 1 : 0.65}
+                    fill={color}
+                    opacity={safeIdx === null || isHovered ? 1 : 0.45}
                   />
+                  {isHovered && (
+                    <text
+                      x={x + barW / 2}
+                      y={Math.max(padT - 4, y - 6)}
+                      textAnchor="middle"
+                      fill="#f8fafc"
+                      fontSize="11"
+                      fontWeight="600"
+                    >
+                      {formatValue(p.value)}
+                    </text>
+                  )}
                   {showLabel && (
                     <text
                       x={x + barW / 2}
                       y={height - 10}
                       textAnchor="middle"
-                      fill="#94a3b8"
-                      fontSize="12"
+                      fill={isHovered ? "#f8fafc" : "#94a3b8"}
+                      fontSize="11"
+                      fontWeight={isHovered ? "600" : "400"}
                     >
-                      {fmtDateShort(s.data)}
+                      {fmtDateShort(p.data)}
                     </text>
                   )}
                 </g>
@@ -331,125 +344,124 @@ function DailyBarChart({
       </div>
 
       <div className="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2 tabular-nums">
-        <span className="font-semibold text-slate-200">
-          {fmtDateBR(activePoint.data)}
-        </span>
-        {showCostOption && (
-          <span>
-            Custo: <strong className="text-slate-100">{fmtBRL(activePoint.custo)}</strong>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-slate-100">
+            {safeIdx !== null ? "Dia selecionado:" : "Último dia:"}{" "}
+            {fmtDateBR(activePoint.data)}
           </span>
-        )}
-        {showCostOption && (
+          {deltaPct !== null && (
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                deltaPct >= 0
+                  ? "bg-amber-500/15 text-amber-300"
+                  : "bg-emerald-500/15 text-emerald-300"
+              }`}
+            >
+              {deltaPct >= 0 ? "+" : ""}
+              {fmtNum(deltaPct, 1)}% vs dia útil ant.
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
+          {activePoint.tooltipLines.map((line) => (
+            <span key={line.label}>
+              {line.label}:{" "}
+              <strong className={line.accent ?? "text-slate-100"}>
+                {line.value}
+              </strong>
+            </span>
+          ))}
           <span>
-            Custo PA:{" "}
-            <strong className="text-amber-300">
-              {activePoint.custoPa > 0 ? `${fmtBRL(activePoint.custoPa)}/PA` : "—"}
-            </strong>{" "}
-            {activePoint.agentesPa > 0 && `(${activePoint.agentesPa} op.)`}
+            Média diária:{" "}
+            <strong className="text-amber-300">{formatValue(avgVal)}</strong>
           </span>
-        )}
-        {showCostOption && (
-          <span>
-            Minutagem:{" "}
-            <strong className="text-slate-100">
-              {fmtNum(activePoint.minutagem, 1)} min
-            </strong>
-          </span>
-        )}
-        <span>
-          Chamadas:{" "}
-          <strong className="text-slate-100">{fmtNum(activePoint.chamadas)}</strong>
-        </span>
-        <span>
-          Média:{" "}
-          <strong className="text-amber-300">{formatY(avgVal)}</strong>
-        </span>
+        </div>
       </div>
     </div>
   );
 }
 
-function OperadorasPanel({
-  rows,
-  operadorasDisponiveis,
-}: {
-  rows: OperadoraRow[];
-  operadorasDisponiveis: string[];
-}) {
-  const [selectedOp, setSelectedOp] = useState<string>(
-    operadorasDisponiveis.includes("Venditore") ? "Venditore" : "ALL"
+/* ============================================================================
+ * ABA 1: OPERADORAS
+ * ==========================================================================*/
+type OpChartMetric = "custo" | "custoPa" | "minutagem" | "tarifadas";
+
+function OperadorasPanel({ rows }: { rows: OperadoraRow[] }) {
+  const [selectedOp, setSelectedOp] = useState<"ALL" | "Venditore" | "Voros">(
+    "Venditore"
   );
-  const [techFilter, setTechFilter] = useState("ALL");
-  const [metric, setMetric] = useState<TrendMetric>("custo");
+
+  const opScopedRows = useMemo(() => {
+    if (selectedOp === "ALL") return rows;
+    return rows.filter(
+      (r) => r.operadora.toLowerCase() === selectedOp.toLowerCase()
+    );
+  }, [rows, selectedOp]);
+
+  const months = useMemo(
+    () => extractMonths(rows.map((r) => r.data)),
+    [rows]
+  );
+  const [monthFilter, setMonthFilter] = useState<string>(months[0] ?? "ALL");
+  const [techFilter, setTechFilter] = useState<string>("ALL");
+  const [chartMetric, setChartMetric] = useState<OpChartMetric>("custo");
   const [search, setSearch] = useState("");
 
-  const opScopedRows = useMemo(
-    () =>
-      selectedOp === "ALL"
-        ? rows
-        : rows.filter((r) => r.operadora === selectedOp),
-    [rows, selectedOp]
-  );
-
-  const bounds = useMemo(() => {
-    const dates = opScopedRows.map((r) => r.data).filter(Boolean).sort();
-    return {
-      min: dates[0] ?? "2026-01-01",
-      max: dates[dates.length - 1] ?? "2026-12-31",
-    };
-  }, [opScopedRows]);
-
-  const [dateStart, setDateStart] = useState(bounds.min);
-  const [dateEnd, setDateEnd] = useState(bounds.max);
-
-  const handleSelectOp = (op: string) => {
-    setSelectedOp(op);
-    setTechFilter("ALL");
-    const scoped = op === "ALL" ? rows : rows.filter((r) => r.operadora === op);
-    const dates = scoped.map((r) => r.data).filter(Boolean).sort();
-    setDateStart(dates[0] ?? "2026-01-01");
-    setDateEnd(dates[dates.length - 1] ?? "2026-12-31");
-  };
-
   const techs = useMemo(() => {
-    const map = new Map<string, string | null>();
+    const map = new Map<
+      string,
+      { tech: string; label: string | null; isMapped: boolean }
+    >();
     for (const r of opScopedRows) {
       const k = String(r.tech);
-      if (!map.has(k) || (!map.get(k) && r.cliente_nome)) {
-        map.set(k, r.cliente_nome);
+      const prev = map.get(k);
+      if (!prev || (!prev.label && r.cliente_nome) || (!prev.isMapped && r.is_mapped)) {
+        map.set(k, {
+          tech: k,
+          label: r.cliente_nome,
+          isMapped: r.is_mapped,
+        });
       }
     }
-    return [...map.entries()]
-      .sort((a, b) => Number(a[0]) - Number(b[0]))
-      .map(([tech, label]) => ({ tech, label }));
+    return [...map.values()].sort((a, b) => Number(a.tech) - Number(b.tech));
   }, [opScopedRows]);
+
+  const selectedTechMeta = useMemo(
+    () => techs.find((t) => t.tech === techFilter) ?? null,
+    [techs, techFilter]
+  );
+
+  // Tech particular = mostra Custo PA; Tech geral = oculta Custo PA e mostra KPIs gerais
+  const isTechParticular =
+    techFilter !== "ALL" && selectedTechMeta?.isMapped === true;
+  const isTechGeral =
+    techFilter !== "ALL" && selectedTechMeta?.isMapped === false;
 
   const filtered = useMemo(() => {
     return opScopedRows.filter((r) => {
-      return (
-        (!dateStart || r.data >= dateStart) &&
-        (!dateEnd || r.data <= dateEnd) &&
-        (techFilter === "ALL" || String(r.tech) === techFilter)
-      );
+      const matchMonth =
+        monthFilter === "ALL" || getMonthKey(r.data) === monthFilter;
+      const matchTech = techFilter === "ALL" || String(r.tech) === techFilter;
+      return matchMonth && matchTech;
     });
-  }, [opScopedRows, dateStart, dateEnd, techFilter]);
+  }, [opScopedRows, monthFilter, techFilter]);
 
   const agg = useMemo(() => {
     let custo = 0;
     let minutagem = 0;
+    let tarifadas = 0;
     let chamadas = 0;
     let completas = 0;
     let abandonadas = 0;
-    let desperdicio = 0;
-    let tarifadas = 0;
+    let custoAbandono = 0;
     let paCustoSum = 0;
     let paAgentesSum = 0;
     let paRows = 0;
-    const days = new Set<string>();
+    const diasUteis = new Set<string>();
     const techSet = new Set<number>();
 
     for (const r of filtered) {
-      days.add(r.data);
+      if (r.custo_total > 0) diasUteis.add(r.data);
       techSet.add(r.tech);
       custo += r.custo_total;
       minutagem += r.minutagem_total;
@@ -457,7 +469,7 @@ function OperadorasPanel({
       chamadas += r.chamadas_totais;
       completas += r.chamadas_completas;
       abandonadas += r.chamadas_abandonadas;
-      desperdicio += r.custo_desperdicado_abandono ?? 0;
+      custoAbandono += r.custo_desperdicado_abandono ?? 0;
       if (r.is_mapped && r.agentes_validos > 0) {
         paCustoSum += r.custo_total;
         paAgentesSum += r.agentes_validos;
@@ -465,32 +477,37 @@ function OperadorasPanel({
       }
     }
 
+    const baseChamadas = tarifadas > 0 ? tarifadas : chamadas;
+    const minutagemMediaChamada =
+      baseChamadas > 0 ? minutagem / baseChamadas : 0;
+
     return {
       custo,
       minutagem,
-      custoMin: minutagem > 0 ? custo / minutagem : 0,
-      custoPa: paAgentesSum > 0 ? paCustoSum / paAgentesSum : null,
-      paAgentesSum,
-      paRows,
+      tarifadas,
       chamadas,
       completas,
       abandonadas,
-      desperdicio,
-      tarifadas,
-      dias: days.size,
+      cpm: minutagem > 0 ? custo / minutagem : 0,
+      custoAbandono,
+      minutagemMediaChamada,
+      custoPa: paAgentesSum > 0 ? paCustoSum / paAgentesSum : null,
+      paAgentesSum,
+      paRows,
+      diasUteis: diasUteis.size,
       techs: techSet.size,
-      taxaCompl: chamadas > 0 ? completas / chamadas : 0,
     };
   }, [filtered]);
 
+  // Apenas dias úteis com consumo != 0 (custo > 0)
   const dailySeries = useMemo(() => {
     const map = new Map<
       string,
       {
         custo: number;
         minutagem: number;
+        tarifadas: number;
         chamadas: number;
-        completas: number;
         paCusto: number;
         paAgentes: number;
       }
@@ -499,33 +516,69 @@ function OperadorasPanel({
       const cur = map.get(r.data) ?? {
         custo: 0,
         minutagem: 0,
+        tarifadas: 0,
         chamadas: 0,
-        completas: 0,
         paCusto: 0,
         paAgentes: 0,
       };
       cur.custo += r.custo_total;
       cur.minutagem += r.minutagem_total;
+      cur.tarifadas += r.chamadas_tarifadas;
       cur.chamadas += r.chamadas_totais;
-      cur.completas += r.chamadas_completas;
       if (r.is_mapped && r.agentes_validos > 0) {
         cur.paCusto += r.custo_total;
         cur.paAgentes += r.agentes_validos;
       }
       map.set(r.data, cur);
     }
+
     return [...map.entries()]
+      .filter(([, v]) => v.custo > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([data, v]) => ({
-        data,
-        custo: v.custo,
-        custoPa: v.paAgentes > 0 ? v.paCusto / v.paAgentes : 0,
-        minutagem: v.minutagem,
-        chamadas: v.chamadas,
-        completas: v.completas,
-        agentesPa: v.paAgentes,
-      }));
+      .map(([data, v]) => {
+        const cpm = v.minutagem > 0 ? v.custo / v.minutagem : 0;
+        const custoPa = v.paAgentes > 0 ? v.paCusto / v.paAgentes : 0;
+        return {
+          data,
+          custo: v.custo,
+          custoPa,
+          minutagem: v.minutagem,
+          tarifadas: v.tarifadas,
+          cpm,
+          paAgentes: v.paAgentes,
+        };
+      });
   }, [filtered]);
+
+  const activeOpMetric: OpChartMetric =
+    isTechGeral && chartMetric === "custoPa" ? "custo" : chartMetric;
+
+  const chartPoints: GenericChartPoint[] = useMemo(() => {
+    return dailySeries.map((d) => {
+      const value =
+        activeOpMetric === "custo"
+          ? d.custo
+          : activeOpMetric === "custoPa"
+          ? d.custoPa
+          : activeOpMetric === "minutagem"
+          ? d.minutagem
+          : d.tarifadas;
+      const lines: { label: string; value: string; accent?: string }[] = [
+        { label: "Custo", value: fmtBRL(d.custo), accent: "text-sky-300" },
+        { label: "Minutagem", value: `${fmtNum(d.minutagem, 1)} min` },
+        { label: "Tarifadas", value: fmtNum(d.tarifadas) },
+        { label: "CPM", value: fmtBRL4(d.cpm) },
+      ];
+      if (!isTechGeral && d.custoPa > 0) {
+        lines.push({
+          label: "Custo PA",
+          value: `${fmtBRL(d.custoPa)}/PA (${d.paAgentes} op.)`,
+          accent: "text-amber-300",
+        });
+      }
+      return { data: d.data, value, tooltipLines: lines };
+    });
+  }, [dailySeries, activeOpMetric, isTechGeral]);
 
   const techRank = useMemo(() => {
     const map = new Map<
@@ -534,6 +587,7 @@ function OperadorasPanel({
         key: string;
         operadora: string;
         tech: number;
+        isMapped: boolean;
         custo: number;
         minutagem: number;
         paCusto: number;
@@ -547,6 +601,7 @@ function OperadorasPanel({
         key,
         operadora: r.operadora,
         tech: r.tech,
+        isMapped: r.is_mapped,
         custo: 0,
         minutagem: 0,
         paCusto: 0,
@@ -570,7 +625,11 @@ function OperadorasPanel({
     return filtered
       .filter((r) => {
         if (!q) return true;
-        const techLabel = formatTechWithLabel(r.tech, r.cliente_nome).toLowerCase();
+        const techLabel = formatTechWithLabel(
+          r.tech,
+          r.cliente_nome,
+          r.is_mapped
+        ).toLowerCase();
         return (
           r.data.includes(q) ||
           fmtDateBR(r.data).includes(q) ||
@@ -588,43 +647,67 @@ function OperadorasPanel({
       "data",
       "operadora",
       "tech",
+      "tipo_tech",
       "tech_descricao",
       "custo_total",
       "minutagem_total",
-      "custo_por_minuto",
-      "operadores_online_pa",
-      "custo_pa",
       "chamadas_tarifadas",
-      "chamadas_totais",
-      "chamadas_completas",
-      "chamadas_abandonadas",
+      "cpm",
+      "minutagem_media_chamada",
+      "custo_abandono",
+      "operadores_validos",
+      "custo_pa",
     ];
     const csv = [
       header.join(";"),
-      ...filtered.map((r) =>
-        [
+      ...filtered.map((r) => {
+        const minMed =
+          r.chamadas_tarifadas > 0
+            ? (r.minutagem_total / r.chamadas_tarifadas).toFixed(4)
+            : "";
+        return [
           r.data,
           r.operadora,
           r.tech,
-          `"${formatTechWithLabel(r.tech, r.cliente_nome)}"`,
+          r.is_mapped ? "particular" : "geral",
+          `"${getTechDescription(r.tech, r.cliente_nome)}"`,
           r.custo_total,
           r.minutagem_total,
-          r.custo_por_minuto ?? "",
-          r.agentes_validos,
-          r.custo_pa ?? "",
           r.chamadas_tarifadas,
-          r.chamadas_totais,
-          r.chamadas_completas,
-          r.chamadas_abandonadas,
-        ].join(";")
-      ),
+          r.custo_por_minuto ?? "",
+          minMed,
+          r.custo_desperdicado_abandono ?? "",
+          r.agentes_validos,
+          r.is_mapped ? r.custo_pa ?? "" : "",
+        ].join(";");
+      }),
     ].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `rivex_operadoras_${selectedOp.toLowerCase()}_${dateStart}_${dateEnd}.csv`;
+    a.download = `rivex_operadoras_${selectedOp.toLowerCase()}_${monthFilter}.csv`;
     a.click();
   };
+
+  const monthTotalChartValue =
+    activeOpMetric === "custo"
+      ? fmtBRL(agg.custo)
+      : activeOpMetric === "custoPa"
+      ? agg.custoPa !== null
+        ? `${fmtBRL(agg.custoPa)}/PA`
+        : "—"
+      : activeOpMetric === "minutagem"
+      ? `${fmtNum(agg.minutagem, 1)} min`
+      : fmtNum(agg.tarifadas);
+
+  const monthTotalChartLabel =
+    activeOpMetric === "custo"
+      ? `Total do mês (${fmtMonthLabel(monthFilter)})`
+      : activeOpMetric === "custoPa"
+      ? `Custo PA no mês (${fmtMonthLabel(monthFilter)})`
+      : activeOpMetric === "minutagem"
+      ? `Minutagem no mês (${fmtMonthLabel(monthFilter)})`
+      : `Tarifadas no mês (${fmtMonthLabel(monthFilter)})`;
 
   return (
     <div className="space-y-4">
@@ -635,73 +718,69 @@ function OperadorasPanel({
               Operadora:
             </span>
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => handleSelectOp("ALL")}
-                className={`px-3 py-1 rounded-md font-medium transition ${
-                  selectedOp === "ALL"
-                    ? "bg-sky-500 text-slate-950"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                Todas ({rows.length})
-              </button>
-              {operadorasDisponiveis.map((op) => {
-                const count = rows.filter((r) => r.operadora === op).length;
-                return (
-                  <button
-                    key={op}
-                    type="button"
-                    onClick={() => handleSelectOp(op)}
-                    className={`px-3 py-1 rounded-md font-medium transition ${
-                      selectedOp === op
-                        ? "bg-sky-500 text-slate-950"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {op} ({count})
-                  </button>
-                );
-              })}
+              {(
+                [
+                  { id: "ALL", label: "Todas", badge: null },
+                  { id: "Venditore", label: "Venditore", badge: null },
+                  { id: "Voros", label: "Voros", badge: "Em breve" },
+                ] as const
+              ).map((op) => (
+                <button
+                  key={op.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedOp(op.id);
+                    setTechFilter("ALL");
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition ${
+                    selectedOp === op.id
+                      ? "bg-sky-500 text-slate-950"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <span>{op.label}</span>
+                  {op.badge && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                        selectedOp === op.id
+                          ? "bg-slate-950/20 text-slate-950"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {op.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           </div>
 
           <button
             type="button"
             onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition"
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 border border-slate-700 transition"
           >
             <Download className="w-3.5 h-3.5" />
             Exportar CSV
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end pt-2 border-t border-slate-800/80">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Data inicial
-            </label>
-            <input
-              type="date"
-              value={dateStart}
-              min={bounds.min}
-              max={bounds.max}
-              onChange={(e) => setDateStart(e.target.value)}
+            <label className="block text-xs text-slate-400 mb-1">Mês</label>
+            <select
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Data final
-            </label>
-            <input
-              type="date"
-              value={dateEnd}
-              min={bounds.min}
-              max={bounds.max}
-              onChange={(e) => setDateEnd(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-            />
+            >
+              <option value="ALL">Todos os meses ({months.length})</option>
+              {months.map((m) => (
+                <option key={m} value={m}>
+                  {fmtMonthLabel(m)}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="flex items-end gap-2">
             <div className="flex-1 min-w-0">
@@ -711,10 +790,10 @@ function OperadorasPanel({
                 onChange={(e) => setTechFilter(e.target.value)}
                 className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
               >
-                <option value="ALL">Todos os techs ({techs.length})</option>
-                {techs.map(({ tech, label }) => (
+                <option value="ALL">Todas as techs ({techs.length})</option>
+                {techs.map(({ tech, label, isMapped }) => (
                   <option key={tech} value={tech}>
-                    {formatTechWithLabel(tech, label)}
+                    {formatTechWithLabel(tech, label, isMapped)}
                   </option>
                 ))}
               </select>
@@ -722,8 +801,7 @@ function OperadorasPanel({
             <button
               type="button"
               onClick={() => {
-                setDateStart(bounds.min);
-                setDateEnd(bounds.max);
+                setMonthFilter(months[0] ?? "ALL");
                 setTechFilter("ALL");
               }}
               className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 shrink-0"
@@ -734,263 +812,521 @@ function OperadorasPanel({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard
-          label="Custo Total"
-          value={fmtBRL(agg.custo)}
-          sub={
-            agg.dias > 0
-              ? `${fmtBRL(agg.custo / agg.dias)}/dia · ${agg.dias} dias`
-              : "Sem dados"
-          }
-          dotColor="bg-sky-400"
-        />
-        <KpiCard
-          label="Custo PA (Mapeadas)"
-          value={agg.custoPa !== null ? `${fmtBRL(agg.custoPa)}/PA` : "—"}
-          sub={
-            agg.paRows > 0
-              ? `${fmtNum(agg.paAgentesSum)} op.-dia em ${agg.paRows} reg.`
-              : "Sem operadores online no filtro"
-          }
-          dotColor="bg-amber-400"
-        />
-        <KpiCard
-          label="Minutagem Total"
-          value={`${fmtNum(agg.minutagem, 1)} min`}
-          sub={`${fmtNum(agg.minutagem / 60, 1)} horas tarifadas`}
-          dotColor="bg-emerald-400"
-        />
-        <KpiCard
-          label="Custo / Minuto"
-          value={fmtBRL4(agg.custoMin)}
-          sub={`${agg.techs} tech(s) ativos`}
-          dotColor="bg-indigo-400"
-        />
-        <KpiCard
-          label="Chamadas Tarifadas"
-          value={fmtNum(agg.tarifadas > 0 ? agg.tarifadas : agg.chamadas)}
-          sub={
-            agg.tarifadas > 0
-              ? `Discador: ${fmtNum(agg.chamadas)} chamadas`
-              : `${fmtNum(filtered.length)} registros`
-          }
-          dotColor="bg-violet-400"
-        />
-        <KpiCard
-          label="Completas & Desperdício"
-          value={fmtNum(agg.completas)}
-          sub={`Compl.: ${fmtPct(agg.taxaCompl)} · Desp.: ${fmtBRL(agg.desperdicio)}`}
-          dotColor="bg-green-400"
-        />
-      </div>
-
-      <DailyBarChart series={dailySeries} metric={metric} onMetricChange={setMetric} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-100">
-              Ranking por Tech
-            </h3>
-            <p className="text-xs text-slate-400">
-              Custo total e Custo PA médio · Clique para filtrar
-            </p>
+      {selectedOp === "Voros" ? (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-8 text-center space-y-2">
+          <div className="inline-flex px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            Implantação futura
           </div>
-          <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-            {techRank.map((t) => {
-              const maxCusto = techRank[0]?.custo || 1;
-              const widthPct = Math.max(3, (t.custo / maxCusto) * 100);
-              const active = techFilter === String(t.tech);
-              const techCustoPa =
-                t.paAgentes > 0 ? t.paCusto / t.paAgentes : null;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() =>
-                    setTechFilter((prev) =>
-                      prev === String(t.tech) ? "ALL" : String(t.tech)
-                    )
-                  }
-                  className={`w-full text-left p-2 rounded-lg transition ${
-                    active ? "bg-slate-800" : "hover:bg-slate-950"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                    <span className="truncate">
-                      <span className="font-mono font-semibold text-slate-100">
-                        {t.tech}
-                      </span>
-                      {selectedOp === "ALL" && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[11px]">
-                          {t.operadora}
-                        </span>
-                      )}
-                      <span className="text-slate-400 ml-1.5">
-                        ({getTechDescription(t.tech, t.clients.size > 0 ? [...t.clients].join(", ") : null)})
-                      </span>
-                    </span>
-                    <span className="tabular-nums font-semibold text-slate-100 shrink-0">
-                      {fmtBRL(t.custo)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1 tabular-nums">
-                    <span>{fmtNum(t.minutagem, 0)} min</span>
-                    <span className="text-amber-300">
-                      {techCustoPa !== null
-                        ? `Custo PA: ${fmtBRL(techCustoPa)}`
-                        : "Sem PA mapeado"}
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-sky-400"
-                      style={{ width: `${widthPct}%` }}
-                    />
-                  </div>
-                </button>
-              );
-            })}
-            {techRank.length === 0 && (
-              <p className="text-xs text-slate-400">Sem registros.</p>
-            )}
-          </div>
+          <h3 className="text-sm font-semibold text-slate-100">
+            Operadora Voros ainda não implantada
+          </h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Assim que a pipeline de coleta da Voros for ativada no banco local,
+            os dados de custo, minutagem, CPM e Custo PA aparecerão
+            automaticamente aqui.
+          </p>
         </div>
-
-        <div className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
-          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-100">
-                Detalhamento Diário de Operadoras
-              </h3>
-              <p className="text-xs text-slate-400">
-                Exibindo {searchedRows.length} registros · Custo PA = Custo ÷ Operadores Online no dia
-              </p>
+      ) : (
+        <>
+          {techFilter !== "ALL" && (
+            <div className="flex items-center gap-2 text-xs">
+              <span
+                className={`px-2.5 py-1 rounded-full font-medium border ${
+                  isTechParticular
+                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                    : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                }`}
+              >
+                {isTechParticular
+                  ? `Tech Particular · ${getTechDescription(
+                      techFilter,
+                      selectedTechMeta?.label
+                    )} (Custo PA habilitado)`
+                  : `Tech Geral · ${getTechDescription(
+                      techFilter,
+                      selectedTechMeta?.label
+                    )} (Visão de consumo geral)`}
+              </span>
             </div>
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar data, operadora ou tech..."
-              className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100 w-full sm:w-64"
+          )}
+
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            <KpiCard
+              label="Custo Total (Mês)"
+              value={fmtBRL(agg.custo)}
+              sub={
+                agg.diasUteis > 0
+                  ? `${fmtBRL(agg.custo / agg.diasUteis)}/dia útil · ${agg.diasUteis} dias`
+                  : "Sem consumo"
+              }
+              dotColor="bg-sky-400"
+            />
+            {!isTechGeral && (
+              <KpiCard
+                label={
+                  isTechParticular ? "Custo PA (Particular)" : "Custo PA (Mapeadas)"
+                }
+                value={agg.custoPa !== null ? `${fmtBRL(agg.custoPa)}/PA` : "—"}
+                sub={
+                  agg.paRows > 0
+                    ? `${fmtNum(agg.paAgentesSum)} op.-dia em ${agg.paRows} reg.`
+                    : "Sem operadores válidos no filtro"
+                }
+                dotColor="bg-amber-400"
+                highlight={isTechParticular}
+              />
+            )}
+            <KpiCard
+              label="Minutagem Total"
+              value={`${fmtNum(agg.minutagem, 1)} min`}
+              sub={`${fmtNum(agg.minutagem / 60, 1)} horas tarifadas`}
+              dotColor="bg-emerald-400"
+            />
+            <KpiCard
+              label="Chamadas Tarifadas"
+              value={fmtNum(agg.tarifadas)}
+              sub={
+                agg.chamadas > 0
+                  ? `Discador: ${fmtNum(agg.chamadas)} chamadas`
+                  : `${fmtNum(filtered.length)} registros`
+              }
+              dotColor="bg-violet-400"
+            />
+            <KpiCard
+              label="CPM (Custo / Minuto)"
+              value={fmtBRL4(agg.cpm)}
+              sub={`${agg.techs} tech(s) no filtro`}
+              dotColor="bg-indigo-400"
+            />
+            <KpiCard
+              label="Custo de Abandono"
+              value={fmtBRL(agg.custoAbandono)}
+              sub={
+                agg.abandonadas > 0
+                  ? `${fmtNum(agg.abandonadas)} abandonadas mapeadas`
+                  : "Sem abandonos vinculados"
+              }
+              dotColor="bg-rose-400"
+            />
+            <KpiCard
+              label="Minutagem Média / Chamada"
+              value={`${fmtNum(agg.minutagemMediaChamada, 2)} min`}
+              sub={`${fmtNum(agg.minutagemMediaChamada * 60, 0)} seg/chamada`}
+              dotColor="bg-teal-400"
             />
           </div>
-          <div className="overflow-x-auto max-h-[420px]">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-3 font-medium">Data</th>
-                  <th className="py-2.5 px-3 font-medium">Operadora</th>
-                  <th className="py-2.5 px-3 font-medium">Tech</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Custo</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Minutagem</th>
-                  <th className="py-2.5 px-3 font-medium text-right">R$/Min</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Op. Online</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Custo PA</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70 tabular-nums">
-                {searchedRows.slice(0, 250).map((r, i) => (
-                  <tr
-                    key={`${r.data}-${r.operadora}-${r.tech}-${i}`}
-                    className="hover:bg-slate-950/70"
+
+          <InteractiveBarChart
+            title="Custo Total por Dia Útil (consumo > 0)"
+            subtitle="Variação diária excluindo dias sem consumo · Passe o mouse sobre as barras para ver os valores do dia"
+            monthTotalLabel={monthTotalChartLabel}
+            monthTotalValue={monthTotalChartValue}
+            points={chartPoints}
+            color={
+              activeOpMetric === "custo"
+                ? "#38bdf8"
+                : activeOpMetric === "custoPa"
+                ? "#f59e0b"
+                : activeOpMetric === "minutagem"
+                ? "#34d399"
+                : "#a78bfa"
+            }
+            formatY={(v) =>
+              activeOpMetric === "custo" || activeOpMetric === "custoPa"
+                ? fmtBRL(v)
+                : fmtNum(v, 0)
+            }
+            formatValue={(v) =>
+              activeOpMetric === "custo"
+                ? fmtBRL(v)
+                : activeOpMetric === "custoPa"
+                ? `${fmtBRL(v)}/PA`
+                : activeOpMetric === "minutagem"
+                ? `${fmtNum(v, 1)} min`
+                : fmtNum(v, 0)
+            }
+            metricSelector={
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("custo")}
+                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                    activeOpMetric === "custo"
+                      ? "bg-sky-500 text-slate-950"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Custo
+                </button>
+                {!isTechGeral && (
+                  <button
+                    type="button"
+                    onClick={() => setChartMetric("custoPa")}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      activeOpMetric === "custoPa"
+                        ? "bg-amber-400 text-slate-950"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
                   >
-                    <td className="py-2 px-3 font-mono">{fmtDateBR(r.data)}</td>
-                    <td className="py-2 px-3">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                          r.operadora === "Venditore"
-                            ? "bg-sky-500/15 text-sky-300"
-                            : "bg-violet-500/15 text-violet-300"
-                        }`}
-                      >
-                        {r.operadora}
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 max-w-[260px] truncate">
-                      <span className="font-mono font-semibold text-slate-200">
-                        {r.tech}
-                      </span>{" "}
-                      <span className="text-slate-400">
-                        ({getTechDescription(r.tech, r.cliente_nome)})
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 text-right font-medium text-slate-100">
-                      {fmtBRL(r.custo_total)}
-                    </td>
-                    <td className="py-2 px-3 text-right">
-                      {fmtNum(r.minutagem_total, 1)}
-                    </td>
-                    <td className="py-2 px-3 text-right">
-                      {r.custo_por_minuto !== null
-                        ? fmtBRL4(r.custo_por_minuto)
-                        : "—"}
-                    </td>
-                    <td className="py-2 px-3 text-right">
-                      {r.agentes_validos > 0 ? fmtNum(r.agentes_validos) : "—"}
-                    </td>
-                    <td className="py-2 px-3 text-right font-semibold text-amber-300">
-                      {r.custo_pa !== null ? fmtBRL(r.custo_pa) : "—"}
-                    </td>
-                  </tr>
-                ))}
-                {searchedRows.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-400">
-                      Nenhum registro encontrado.
-                    </td>
-                  </tr>
+                    Custo PA
+                  </button>
                 )}
-              </tbody>
-            </table>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("minutagem")}
+                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                    activeOpMetric === "minutagem"
+                      ? "bg-emerald-500 text-slate-950"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Minutagem
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("tarifadas")}
+                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                    activeOpMetric === "tarifadas"
+                      ? "bg-violet-400 text-slate-950"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Tarifadas
+                </button>
+              </div>
+            }
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Ranking por Tech
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Clique em uma tech para alternar a visão Particular / Geral
+                </p>
+              </div>
+              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                {techRank.map((t) => {
+                  const maxCusto = techRank[0]?.custo || 1;
+                  const widthPct = Math.max(3, (t.custo / maxCusto) * 100);
+                  const active = techFilter === String(t.tech);
+                  const techCustoPa =
+                    t.paAgentes > 0 ? t.paCusto / t.paAgentes : null;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() =>
+                        setTechFilter((prev) =>
+                          prev === String(t.tech) ? "ALL" : String(t.tech)
+                        )
+                      }
+                      className={`w-full text-left p-2 rounded-lg transition ${
+                        active ? "bg-slate-800" : "hover:bg-slate-950"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                        <span className="truncate">
+                          <span className="font-mono font-semibold text-slate-100">
+                            {t.tech}
+                          </span>
+                          <span
+                            className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] ${
+                              t.isMapped
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {t.isMapped ? "Particular" : "Geral"}
+                          </span>
+                          <span className="text-slate-400 ml-1.5">
+                            {getTechDescription(
+                              t.tech,
+                              t.clients.size > 0 ? [...t.clients].join(", ") : null
+                            )}
+                          </span>
+                        </span>
+                        <span className="tabular-nums font-semibold text-slate-100 shrink-0">
+                          {fmtBRL(t.custo)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1 tabular-nums">
+                        <span>{fmtNum(t.minutagem, 0)} min</span>
+                        <span className="text-amber-300">
+                          {t.isMapped
+                            ? techCustoPa !== null
+                              ? `Custo PA: ${fmtBRL(techCustoPa)}`
+                              : "Sem PA no mês"
+                            : "Uso geral"}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-sky-400"
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+                {techRank.length === 0 && (
+                  <p className="text-xs text-slate-400">Sem registros.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
+              <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Detalhamento Diário de Operadoras
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Exibindo {searchedRows.length} registros ·{" "}
+                    {fmtMonthLabel(monthFilter)}
+                  </p>
+                </div>
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar data, operadora ou tech..."
+                  className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100 w-full sm:w-64"
+                />
+              </div>
+              <div className="overflow-x-auto max-h-[420px]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="py-2.5 px-3 font-medium">Data</th>
+                      <th className="py-2.5 px-3 font-medium">Tech</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Custo</th>
+                      <th className="py-2.5 px-3 font-medium text-right">
+                        Minutagem
+                      </th>
+                      <th className="py-2.5 px-3 font-medium text-right">
+                        Tarifadas
+                      </th>
+                      <th className="py-2.5 px-3 font-medium text-right">CPM</th>
+                      <th className="py-2.5 px-3 font-medium text-right">
+                        Min/Cham.
+                      </th>
+                      {!isTechGeral && (
+                        <th className="py-2.5 px-3 font-medium text-right">
+                          Custo PA
+                        </th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 tabular-nums">
+                    {searchedRows.slice(0, 250).map((r, i) => {
+                      const minMed =
+                        r.chamadas_tarifadas > 0
+                          ? r.minutagem_total / r.chamadas_tarifadas
+                          : null;
+                      return (
+                        <tr
+                          key={`${r.data}-${r.operadora}-${r.tech}-${i}`}
+                          className="hover:bg-slate-950/70"
+                        >
+                          <td className="py-2 px-3 font-mono">
+                            {fmtDateBR(r.data)}
+                          </td>
+                          <td className="py-2 px-3 max-w-[240px] truncate">
+                            <span className="font-mono font-semibold text-slate-200">
+                              {r.tech}
+                            </span>{" "}
+                            <span className="text-slate-400">
+                              ({getTechDescription(r.tech, r.cliente_nome)})
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-medium text-slate-100">
+                            {fmtBRL(r.custo_total)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {fmtNum(r.minutagem_total, 1)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {fmtNum(r.chamadas_tarifadas)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {r.custo_por_minuto !== null
+                              ? fmtBRL4(r.custo_por_minuto)
+                              : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {minMed !== null ? `${fmtNum(minMed, 2)} m` : "—"}
+                          </td>
+                          {!isTechGeral && (
+                            <td className="py-2 px-3 text-right font-semibold text-amber-300">
+                              {r.is_mapped && r.custo_pa !== null
+                                ? fmtBRL(r.custo_pa)
+                                : "—"}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                    {searchedRows.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={isTechGeral ? 7 : 8}
+                          className="py-8 text-center text-slate-400"
+                        >
+                          Nenhum registro encontrado.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }
 
-function DiscadoresPanel({ rows }: { rows: IndicadoresDesempenhoRow[] }) {
-  const bounds = useMemo(() => {
-    const dates = rows.map((r) => r.data).filter(Boolean).sort();
-    return {
-      min: dates[0] ?? "2026-01-01",
-      max: dates[dates.length - 1] ?? "2026-12-31",
-    };
+/* ============================================================================
+ * ABA 2: DADOS DISCADOR
+ * ==========================================================================*/
+type DiscadorChartMetric = "taxaCompl" | "taxaRecusa" | "taxaAband";
+
+function DadosDiscadorPanel({
+  rows,
+  operadoras,
+  equipeTechParticular,
+}: {
+  rows: IndicadoresDesempenhoRow[];
+  operadoras: OperadoraRow[];
+  equipeTechParticular: Record<string, EquipeTechParticular>;
+}) {
+  const months = useMemo(
+    () => extractMonths(rows.map((r) => r.data)),
+    [rows]
+  );
+  const [monthFilter, setMonthFilter] = useState<string>(months[0] ?? "ALL");
+  const [clientFilter, setClientFilter] = useState<string>("ALL");
+  const [chartMetric, setChartMetric] =
+    useState<DiscadorChartMetric>("taxaCompl");
+
+  const clients = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.cliente_nome) set.add(r.cliente_nome);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [rows]);
 
-  const [dateStart, setDateStart] = useState(bounds.min);
-  const [dateEnd, setDateEnd] = useState(bounds.max);
-  const [clientSearch, setClientSearch] = useState("");
-  const [metric, setMetric] = useState<TrendMetric>("chamadas");
+  const selectedClientParticular = useMemo(() => {
+    if (clientFilter === "ALL") return null;
+    return equipeTechParticular[clientFilter.trim().toLowerCase()] ?? null;
+  }, [clientFilter, equipeTechParticular]);
+
+  const monthRows = useMemo(
+    () =>
+      rows.filter(
+        (r) => monthFilter === "ALL" || getMonthKey(r.data) === monthFilter
+      ),
+    [rows, monthFilter]
+  );
 
   const filtered = useMemo(() => {
-    const q = clientSearch.trim().toLowerCase();
-    return rows.filter(
-      (r) =>
-        (!dateStart || r.data >= dateStart) &&
-        (!dateEnd || r.data <= dateEnd) &&
-        (!q ||
-          r.cliente_nome.toLowerCase().includes(q) ||
-          String(r.tech_cliente).includes(q))
+    return monthRows.filter(
+      (r) => clientFilter === "ALL" || r.cliente_nome === clientFilter
     );
-  }, [rows, dateStart, dateEnd, clientSearch]);
+  }, [monthRows, clientFilter]);
+
+  // Custo de abandono: particular (da tech) vs geral (custo médio por abandono)
+  const custoAbandonoInfo = useMemo(() => {
+    const opMonth = operadoras.filter(
+      (o) => monthFilter === "ALL" || getMonthKey(o.data) === monthFilter
+    );
+
+    // 1. Se o cliente selecionado tem tech particular -> custo real relacionado à tech
+    if (selectedClientParticular) {
+      const opTech = opMonth.filter(
+        (o) => o.tech === selectedClientParticular.tech
+      );
+      const custoAbandonoTech = opTech.reduce(
+        (acc, o) => acc + (o.custo_desperdicado_abandono ?? 0),
+        0
+      );
+      const custoTotalTech = opTech.reduce((acc, o) => acc + o.custo_total, 0);
+      const chamadasTotalTech = opTech.reduce(
+        (acc, o) => acc + o.chamadas_totais,
+        0
+      );
+      const abandonadasFiltered = filtered.reduce(
+        (acc, r) => acc + r.abandonadas,
+        0
+      );
+      const valor =
+        custoAbandonoTech > 0
+          ? custoAbandonoTech
+          : chamadasTotalTech > 0
+          ? (custoTotalTech / chamadasTotalTech) * abandonadasFiltered
+          : 0;
+
+      return {
+        isParticular: true,
+        label: "Custo por Abandono",
+        value: valor,
+        sub: `Tech particular ${selectedClientParticular.tech} (${selectedClientParticular.nome_exibicao})`,
+      };
+    }
+
+    // 2. Uso de tech geral (ou visão consolidada) -> "Custo Médio por Abandono"
+    const opGerais = opMonth.filter((o) => !o.is_mapped);
+    const custoGeralTotal = opGerais.reduce((acc, o) => acc + o.custo_total, 0);
+    const chamadasGeraisTotal = monthRows
+      .filter((r) => !equipeTechParticular[r.cliente_nome.trim().toLowerCase()])
+      .reduce((acc, r) => acc + r.chamadas, 0);
+
+    const abandonadasFiltered = filtered.reduce(
+      (acc, r) => acc + r.abandonadas,
+      0
+    );
+
+    const custoMedioPorChamadaGeral =
+      chamadasGeraisTotal > 0 ? custoGeralTotal / chamadasGeraisTotal : 0;
+    const custoMedioAbandono = custoMedioPorChamadaGeral * abandonadasFiltered;
+
+    return {
+      isParticular: false,
+      label: "Custo Médio por Abandono",
+      value: custoMedioAbandono,
+      sub:
+        custoGeralTotal > 0
+          ? `Base tech geral (${fmtBRL4(custoMedioPorChamadaGeral)}/tentativa)`
+          : "Sem consumo de tech geral no mês",
+    };
+  }, [
+    operadoras,
+    monthFilter,
+    selectedClientParticular,
+    filtered,
+    monthRows,
+    equipeTechParticular,
+  ]);
 
   const agg = useMemo(() => {
     let chamadas = 0;
     let completas = 0;
     let recusadas = 0;
     let abandonadas = 0;
-    let agentesSum = 0;
-    const clients = new Set<string>();
+    const clientSet = new Set<string>();
+    const days = new Set<string>();
     for (const r of filtered) {
+      if (r.chamadas > 0) days.add(r.data);
       chamadas += r.chamadas;
       completas += r.completas;
       recusadas += r.recusadas;
       abandonadas += r.abandonadas;
-      agentesSum += r.agentes_validos;
-      clients.add(r.cliente_nome);
+      clientSet.add(r.cliente_nome);
     }
     return {
       chamadas,
@@ -998,375 +1334,874 @@ function DiscadoresPanel({ rows }: { rows: IndicadoresDesempenhoRow[] }) {
       recusadas,
       abandonadas,
       taxaCompl: chamadas > 0 ? completas / chamadas : 0,
+      taxaRecusa: chamadas > 0 ? recusadas / chamadas : 0,
       taxaAband: chamadas > 0 ? abandonadas / chamadas : 0,
-      mediaAgentes: filtered.length > 0 ? agentesSum / filtered.length : 0,
-      clientes: clients.size,
+      tentPorAbandono: abandonadas > 0 ? chamadas / abandonadas : null,
+      tentPorCompleta: completas > 0 ? chamadas / completas : null,
+      clientes: clientSet.size,
+      dias: days.size,
     };
   }, [filtered]);
 
   const dailySeries = useMemo(() => {
-    const map = new Map<string, DailyPoint>();
+    const map = new Map<
+      string,
+      {
+        chamadas: number;
+        completas: number;
+        recusadas: number;
+        abandonadas: number;
+      }
+    >();
     for (const r of filtered) {
       const cur = map.get(r.data) ?? {
-        data: r.data,
-        custo: 0,
-        custoPa: 0,
-        minutagem: 0,
         chamadas: 0,
         completas: 0,
-        agentesPa: 0,
+        recusadas: 0,
+        abandonadas: 0,
       };
       cur.chamadas += r.chamadas;
       cur.completas += r.completas;
+      cur.recusadas += r.recusadas;
+      cur.abandonadas += r.abandonadas;
       map.set(r.data, cur);
     }
-    return [...map.values()].sort((a, b) => a.data.localeCompare(b.data));
+    return [...map.entries()]
+      .filter(([, v]) => v.chamadas > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([data, v]) => ({
+        data,
+        chamadas: v.chamadas,
+        completas: v.completas,
+        recusadas: v.recusadas,
+        abandonadas: v.abandonadas,
+        taxaCompl: v.chamadas > 0 ? v.completas / v.chamadas : 0,
+        taxaRecusa: v.chamadas > 0 ? v.recusadas / v.chamadas : 0,
+        taxaAband: v.chamadas > 0 ? v.abandonadas / v.chamadas : 0,
+      }));
   }, [filtered]);
+
+  const chartPoints: GenericChartPoint[] = useMemo(() => {
+    return dailySeries.map((d) => {
+      const value =
+        chartMetric === "taxaCompl"
+          ? d.taxaCompl
+          : chartMetric === "taxaRecusa"
+          ? d.taxaRecusa
+          : d.taxaAband;
+      return {
+        data: d.data,
+        value,
+        tooltipLines: [
+          {
+            label: "Completamento",
+            value: fmtPct(d.taxaCompl),
+            accent: "text-emerald-300",
+          },
+          {
+            label: "Recusadas",
+            value: fmtPct(d.taxaRecusa),
+            accent: "text-sky-300",
+          },
+          {
+            label: "Abandono",
+            value: fmtPct(d.taxaAband),
+            accent: "text-amber-300",
+          },
+          { label: "Chamadas", value: fmtNum(d.chamadas) },
+        ],
+      };
+    });
+  }, [dailySeries, chartMetric]);
+
+  const byClient = useMemo(() => {
+    const opMonth = operadoras.filter(
+      (o) => monthFilter === "ALL" || getMonthKey(o.data) === monthFilter
+    );
+    const opGerais = opMonth.filter((o) => !o.is_mapped);
+    const custoGeralTotal = opGerais.reduce((acc, o) => acc + o.custo_total, 0);
+    const chamadasGeraisTotal = monthRows
+      .filter((r) => !equipeTechParticular[r.cliente_nome.trim().toLowerCase()])
+      .reduce((acc, r) => acc + r.chamadas, 0);
+    const custoMedioTentGeral =
+      chamadasGeraisTotal > 0 ? custoGeralTotal / chamadasGeraisTotal : 0;
+
+    const map = new Map<
+      string,
+      {
+        cliente: string;
+        chamadas: number;
+        completas: number;
+        recusadas: number;
+        abandonadas: number;
+        dias: number;
+      }
+    >();
+    for (const r of filtered) {
+      const cur = map.get(r.cliente_nome) ?? {
+        cliente: r.cliente_nome,
+        chamadas: 0,
+        completas: 0,
+        recusadas: 0,
+        abandonadas: 0,
+        dias: 0,
+      };
+      cur.dias += 1;
+      cur.chamadas += r.chamadas;
+      cur.completas += r.completas;
+      cur.recusadas += r.recusadas;
+      cur.abandonadas += r.abandonadas;
+      map.set(r.cliente_nome, cur);
+    }
+
+    return [...map.values()]
+      .map((c) => {
+        const part = equipeTechParticular[c.cliente.trim().toLowerCase()];
+        let custoAbandono = 0;
+        if (part) {
+          custoAbandono = opMonth
+            .filter((o) => o.tech === part.tech)
+            .reduce((acc, o) => acc + (o.custo_desperdicado_abandono ?? 0), 0);
+        } else {
+          custoAbandono = custoMedioTentGeral * c.abandonadas;
+        }
+        return {
+          ...c,
+          isParticular: Boolean(part),
+          techParticular: part?.tech ?? null,
+          taxaCompl: c.chamadas > 0 ? c.completas / c.chamadas : 0,
+          taxaRecusa: c.chamadas > 0 ? c.recusadas / c.chamadas : 0,
+          taxaAband: c.chamadas > 0 ? c.abandonadas / c.chamadas : 0,
+          tentPorAbandono: c.abandonadas > 0 ? c.chamadas / c.abandonadas : null,
+          tentPorCompleta: c.completas > 0 ? c.chamadas / c.completas : null,
+          custoAbandono,
+        };
+      })
+      .sort((a, b) => b.taxaCompl - a.taxaCompl);
+  }, [filtered, operadoras, monthFilter, monthRows, equipeTechParticular]);
+
+  const maxTaxaCompl = Math.max(...byClient.map((c) => c.taxaCompl), 0.01);
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">Mês</label>
+          <select
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
+          >
+            <option value="ALL">Todos os meses ({months.length})</option>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {fmtMonthLabel(m)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end gap-2">
+          <div className="flex-1 min-w-0">
+            <label className="block text-xs text-slate-400 mb-1">Cliente</label>
+            <select
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
+            >
+              <option value="ALL">Todos os clientes ({clients.length})</option>
+              {clients.map((c) => {
+                const part = equipeTechParticular[c.trim().toLowerCase()];
+                return (
+                  <option key={c} value={c}>
+                    {part ? `${c} (Tech Particular ${part.tech})` : `${c} (Tech Geral)`}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMonthFilter(months[0] ?? "ALL");
+              setClientFilter("ALL");
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 shrink-0"
+          >
+            Limpar
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        <KpiCard
+          label="Taxa de Completamento"
+          value={fmtPct(agg.taxaCompl)}
+          sub={`${fmtNum(agg.completas)} de ${fmtNum(agg.chamadas)} chamadas`}
+          dotColor="bg-emerald-400"
+        />
+        <KpiCard
+          label="Taxa de Recusadas"
+          value={fmtPct(agg.taxaRecusa)}
+          sub={`${fmtNum(agg.recusadas)} chamadas recusadas`}
+          dotColor="bg-sky-400"
+        />
+        <KpiCard
+          label="Taxa de Abandono"
+          value={fmtPct(agg.taxaAband)}
+          sub={`${fmtNum(agg.abandonadas)} chamadas abandonadas`}
+          dotColor="bg-amber-400"
+        />
+        <KpiCard
+          label={custoAbandonoInfo.label}
+          value={fmtBRL(custoAbandonoInfo.value)}
+          sub={custoAbandonoInfo.sub}
+          dotColor="bg-rose-400"
+          highlight={custoAbandonoInfo.isParticular}
+        />
+        <KpiCard
+          label="Tentativas por Abandono"
+          value={
+            agg.tentPorAbandono !== null
+              ? fmtNum(agg.tentPorAbandono, 2)
+              : "—"
+          }
+          sub="Chamadas ÷ Abandonadas"
+          dotColor="bg-orange-400"
+        />
+        <KpiCard
+          label="Tentativas p/ 1 Completa"
+          value={
+            agg.tentPorCompleta !== null
+              ? fmtNum(agg.tentPorCompleta, 2)
+              : "—"
+          }
+          sub="Chamadas ÷ Completas"
+          dotColor="bg-violet-400"
+        />
+      </div>
+
+      <InteractiveBarChart
+        title="Evolução Diária das Taxas do Discador"
+        subtitle="Passe o mouse sobre as barras para inspecionar os indicadores do dia"
+        monthTotalLabel={
+          chartMetric === "taxaCompl"
+            ? `Completamento no mês (${fmtMonthLabel(monthFilter)})`
+            : chartMetric === "taxaRecusa"
+            ? `Recusadas no mês (${fmtMonthLabel(monthFilter)})`
+            : `Abandono no mês (${fmtMonthLabel(monthFilter)})`
+        }
+        monthTotalValue={
+          chartMetric === "taxaCompl"
+            ? fmtPct(agg.taxaCompl)
+            : chartMetric === "taxaRecusa"
+            ? fmtPct(agg.taxaRecusa)
+            : fmtPct(agg.taxaAband)
+        }
+        points={chartPoints}
+        color={
+          chartMetric === "taxaCompl"
+            ? "#34d399"
+            : chartMetric === "taxaRecusa"
+            ? "#38bdf8"
+            : "#f59e0b"
+        }
+        formatY={(v) => fmtPct(v)}
+        formatValue={(v) => fmtPct(v)}
+        metricSelector={
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setChartMetric("taxaCompl")}
+              className={`px-2.5 py-1 rounded-md font-medium transition ${
+                chartMetric === "taxaCompl"
+                  ? "bg-emerald-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Completamento
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMetric("taxaRecusa")}
+              className={`px-2.5 py-1 rounded-md font-medium transition ${
+                chartMetric === "taxaRecusa"
+                  ? "bg-sky-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Recusadas
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMetric("taxaAband")}
+              className={`px-2.5 py-1 rounded-md font-medium transition ${
+                chartMetric === "taxaAband"
+                  ? "bg-amber-400 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Abandono
+            </button>
+          </div>
+        }
+      />
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
+        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-100">
+              Gráfico de Tabela — Taxa de Completamento e Indicadores por Cliente
+            </h3>
+            <p className="text-xs text-slate-400">
+              {byClient.length} cliente(s) · Clique no cliente para filtrar
+            </p>
+          </div>
+        </div>
+        <div className="overflow-x-auto max-h-[460px]">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
+              <tr>
+                <th className="py-2.5 px-3 font-medium">Cliente</th>
+                <th className="py-2.5 px-3 font-medium">Tech</th>
+                <th className="py-2.5 px-3 font-medium min-w-[180px]">
+                  Taxa de Completamento
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Taxa Recusadas
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Taxa Abandono
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  {custoAbandonoInfo.label}
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Tent. / Abandono
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Tent. / Completa
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70 tabular-nums">
+              {byClient.map((c) => {
+                const barPct = Math.max(2, (c.taxaCompl / maxTaxaCompl) * 100);
+                return (
+                  <tr
+                    key={c.cliente}
+                    onClick={() =>
+                      setClientFilter((prev) =>
+                        prev === c.cliente ? "ALL" : c.cliente
+                      )
+                    }
+                    className="hover:bg-slate-950/70 cursor-pointer"
+                  >
+                    <td className="py-2 px-3 font-medium text-slate-100">
+                      {c.cliente}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                          c.isParticular
+                            ? "bg-amber-500/15 text-amber-300"
+                            : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {c.isParticular
+                          ? `Particular (${c.techParticular})`
+                          : "Geral"}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-emerald-300 w-14 text-right shrink-0">
+                          {fmtPct(c.taxaCompl)}
+                        </span>
+                        <div className="flex-1 h-2 rounded-full bg-slate-950 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-emerald-400"
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2 px-3 text-right text-sky-300">
+                      {fmtPct(c.taxaRecusa)}
+                    </td>
+                    <td className="py-2 px-3 text-right text-amber-300">
+                      {fmtPct(c.taxaAband)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-medium text-rose-300">
+                      {fmtBRL(c.custoAbandono)}
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      {c.tentPorAbandono !== null
+                        ? fmtNum(c.tentPorAbandono, 2)
+                        : "—"}
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      {c.tentPorCompleta !== null
+                        ? fmtNum(c.tentPorCompleta, 2)
+                        : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+              {byClient.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                    Nenhum cliente encontrado para o filtro selecionado.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+ * ABA 3: DADOS DISCADOR OPERADORES
+ * ==========================================================================*/
+type OperadoresChartMetric =
+  | "chamadasDia"
+  | "chamadasAgente"
+  | "completasAgente"
+  | "abandonoAgente"
+  | "agressividadeAgente";
+
+function DadosDiscadorOperadoresPanel({
+  rows,
+}: {
+  rows: IndicadoresDesempenhoRow[];
+}) {
+  const months = useMemo(
+    () => extractMonths(rows.map((r) => r.data)),
+    [rows]
+  );
+  const [monthFilter, setMonthFilter] = useState<string>(months[0] ?? "ALL");
+  const [clientFilter, setClientFilter] = useState<string>("ALL");
+  const [chartMetric, setChartMetric] =
+    useState<OperadoresChartMetric>("chamadasDia");
+
+  const clients = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.cliente_nome) set.add(r.cliente_nome);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    return rows.filter(
+      (r) =>
+        (monthFilter === "ALL" || getMonthKey(r.data) === monthFilter) &&
+        (clientFilter === "ALL" || r.cliente_nome === clientFilter)
+    );
+  }, [rows, monthFilter, clientFilter]);
+
+  const agg = useMemo(() => {
+    let chamadas = 0;
+    let completas = 0;
+    let abandonadas = 0;
+    let agentesSum = 0;
+    let agressSum = 0;
+    let agressPorAgenteSum = 0;
+    let rowsComAgente = 0;
+    const dias = new Set<string>();
+
+    for (const r of filtered) {
+      if (r.chamadas > 0) dias.add(r.data);
+      chamadas += r.chamadas;
+      completas += r.completas;
+      abandonadas += r.abandonadas;
+      agentesSum += r.agentes_validos;
+      if (r.agentes_validos > 0) {
+        agressSum += r.agressividade;
+        agressPorAgenteSum += r.agressividade / r.agentes_validos;
+        rowsComAgente += 1;
+      }
+    }
+
+    return {
+      chamadas,
+      completas,
+      abandonadas,
+      dias: dias.size,
+      agentesSum,
+      chamadasPorDia: dias.size > 0 ? chamadas / dias.size : 0,
+      chamadasPorAgente: agentesSum > 0 ? chamadas / agentesSum : 0,
+      mediaCompletasPorAgente: agentesSum > 0 ? completas / agentesSum : 0,
+      mediaAbandonoPorAgente: agentesSum > 0 ? abandonadas / agentesSum : 0,
+      agressividadePorAgente:
+        rowsComAgente > 0 ? agressPorAgenteSum / rowsComAgente : 0,
+      agressividadeMedia: rowsComAgente > 0 ? agressSum / rowsComAgente : 0,
+      mediaAgentesValidos: rowsComAgente > 0 ? agentesSum / rowsComAgente : 0,
+    };
+  }, [filtered]);
+
+  const dailySeries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        chamadas: number;
+        completas: number;
+        abandonadas: number;
+        agentes: number;
+        agressPorAgenteSum: number;
+        rowsComAgente: number;
+      }
+    >();
+    for (const r of filtered) {
+      const cur = map.get(r.data) ?? {
+        chamadas: 0,
+        completas: 0,
+        abandonadas: 0,
+        agentes: 0,
+        agressPorAgenteSum: 0,
+        rowsComAgente: 0,
+      };
+      cur.chamadas += r.chamadas;
+      cur.completas += r.completas;
+      cur.abandonadas += r.abandonadas;
+      cur.agentes += r.agentes_validos;
+      if (r.agentes_validos > 0) {
+        cur.agressPorAgenteSum += r.agressividade / r.agentes_validos;
+        cur.rowsComAgente += 1;
+      }
+      map.set(r.data, cur);
+    }
+
+    return [...map.entries()]
+      .filter(([, v]) => v.chamadas > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([data, v]) => ({
+        data,
+        chamadasDia: v.chamadas,
+        chamadasAgente: v.agentes > 0 ? v.chamadas / v.agentes : 0,
+        completasAgente: v.agentes > 0 ? v.completas / v.agentes : 0,
+        abandonoAgente: v.agentes > 0 ? v.abandonadas / v.agentes : 0,
+        agressividadeAgente:
+          v.rowsComAgente > 0 ? v.agressPorAgenteSum / v.rowsComAgente : 0,
+        agentes: v.agentes,
+      }));
+  }, [filtered]);
+
+  const chartPoints: GenericChartPoint[] = useMemo(() => {
+    return dailySeries.map((d) => {
+      const value = d[chartMetric];
+      return {
+        data: d.data,
+        value,
+        tooltipLines: [
+          {
+            label: "Chamadas/dia",
+            value: fmtNum(d.chamadasDia),
+            accent: "text-violet-300",
+          },
+          {
+            label: "Cham./agente",
+            value: fmtNum(d.chamadasAgente, 1),
+            accent: "text-sky-300",
+          },
+          {
+            label: "Compl./agente",
+            value: fmtNum(d.completasAgente, 1),
+            accent: "text-emerald-300",
+          },
+          {
+            label: "Aband./agente",
+            value: fmtNum(d.abandonoAgente, 1),
+            accent: "text-amber-300",
+          },
+          {
+            label: "Agress./ag.",
+            value: fmtNum(d.agressividadeAgente, 2),
+            accent: "text-rose-300",
+          },
+        ],
+      };
+    });
+  }, [dailySeries, chartMetric]);
 
   const byClient = useMemo(() => {
     const map = new Map<
       string,
       {
         cliente: string;
-        techs: Set<number>;
-        dias: number;
+        dias: Set<string>;
         chamadas: number;
         completas: number;
-        recusadas: number;
         abandonadas: number;
         agentesSum: number;
+        agressPorAgenteSum: number;
+        rowsComAgente: number;
       }
     >();
     for (const r of filtered) {
       const cur = map.get(r.cliente_nome) ?? {
         cliente: r.cliente_nome,
-        techs: new Set<number>(),
-        dias: 0,
+        dias: new Set<string>(),
         chamadas: 0,
         completas: 0,
-        recusadas: 0,
         abandonadas: 0,
         agentesSum: 0,
+        agressPorAgenteSum: 0,
+        rowsComAgente: 0,
       };
-      cur.techs.add(r.tech_cliente);
-      cur.dias += 1;
+      if (r.chamadas > 0) cur.dias.add(r.data);
       cur.chamadas += r.chamadas;
       cur.completas += r.completas;
-      cur.recusadas += r.recusadas;
       cur.abandonadas += r.abandonadas;
       cur.agentesSum += r.agentes_validos;
+      if (r.agentes_validos > 0) {
+        cur.agressPorAgenteSum += r.agressividade / r.agentes_validos;
+        cur.rowsComAgente += 1;
+      }
       map.set(r.cliente_nome, cur);
     }
-    return [...map.values()].sort((a, b) => b.completas - a.completas);
+
+    return [...map.values()]
+      .map((c) => {
+        const diasCount = c.dias.size;
+        return {
+          cliente: c.cliente,
+          dias: diasCount,
+          chamadasPorDia: diasCount > 0 ? c.chamadas / diasCount : 0,
+          chamadasPorAgente: c.agentesSum > 0 ? c.chamadas / c.agentesSum : 0,
+          mediaCompletasPorAgente:
+            c.agentesSum > 0 ? c.completas / c.agentesSum : 0,
+          mediaAbandonoPorAgente:
+            c.agentesSum > 0 ? c.abandonadas / c.agentesSum : 0,
+          agressividadePorAgente:
+            c.rowsComAgente > 0 ? c.agressPorAgenteSum / c.rowsComAgente : 0,
+          mediaAgentes:
+            c.rowsComAgente > 0 ? c.agentesSum / c.rowsComAgente : 0,
+        };
+      })
+      .sort((a, b) => b.mediaCompletasPorAgente - a.mediaCompletasPorAgente);
   }, [filtered]);
+
+  const monthHeaderValue =
+    chartMetric === "chamadasDia"
+      ? `${fmtNum(agg.chamadas)} total (${fmtNum(agg.chamadasPorDia, 0)}/dia)`
+      : chartMetric === "chamadasAgente"
+      ? `${fmtNum(agg.chamadasPorAgente, 1)} / agente`
+      : chartMetric === "completasAgente"
+      ? `${fmtNum(agg.mediaCompletasPorAgente, 1)} / agente`
+      : chartMetric === "abandonoAgente"
+      ? `${fmtNum(agg.mediaAbandonoPorAgente, 1)} / agente`
+      : fmtNum(agg.agressividadePorAgente, 2);
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Data inicial</label>
-          <input
-            type="date"
-            value={dateStart}
-            min={bounds.min}
-            max={bounds.max}
-            onChange={(e) => setDateStart(e.target.value)}
+          <label className="block text-xs text-slate-400 mb-1">Mês</label>
+          <select
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
             className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-          />
+          >
+            <option value="ALL">Todos os meses ({months.length})</option>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {fmtMonthLabel(m)}
+              </option>
+            ))}
+          </select>
         </div>
-        <div>
-          <label className="block text-xs text-slate-400 mb-1">Data final</label>
-          <input
-            type="date"
-            value={dateEnd}
-            min={bounds.min}
-            max={bounds.max}
-            onChange={(e) => setDateEnd(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-          />
-        </div>
-        <div>
-          <label className="block text-xs text-slate-400 mb-1">
-            Buscar cliente / tech
-          </label>
-          <input
-            type="text"
-            value={clientSearch}
-            onChange={(e) => setClientSearch(e.target.value)}
-            placeholder="Ex.: Conquista Con ou 252001"
-            className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
-          />
+        <div className="flex items-end gap-2">
+          <div className="flex-1 min-w-0">
+            <label className="block text-xs text-slate-400 mb-1">Cliente</label>
+            <select
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-950 border border-slate-800 text-slate-100"
+            >
+              <option value="ALL">Todos os clientes ({clients.length})</option>
+              {clients.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMonthFilter(months[0] ?? "ALL");
+              setClientFilter("ALL");
+            }}
+            className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 shrink-0"
+          >
+            Limpar
+          </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         <KpiCard
-          label="Chamadas Discadas"
-          value={fmtNum(agg.chamadas)}
-          sub={`${agg.clientes} cliente(s)`}
-          dotColor="bg-violet-400"
-        />
-        <KpiCard
-          label="Completas"
-          value={fmtNum(agg.completas)}
-          sub={`Taxa: ${fmtPct(agg.taxaCompl)}`}
-          dotColor="bg-emerald-400"
-        />
-        <KpiCard
-          label="Recusadas"
-          value={fmtNum(agg.recusadas)}
-          sub={
-            agg.chamadas > 0
-              ? `Taxa: ${fmtPct(agg.recusadas / agg.chamadas)}`
-              : "Sem chamadas"
-          }
-          dotColor="bg-sky-400"
-        />
-        <KpiCard
-          label="Abandonadas"
-          value={fmtNum(agg.abandonadas)}
-          sub={`Taxa abandono: ${fmtPct(agg.taxaAband)}`}
+          label="Média Abandono / Agente"
+          value={fmtNum(agg.mediaAbandonoPorAgente, 2)}
+          sub={`${fmtNum(agg.abandonadas)} abandonadas · ${fmtNum(agg.agentesSum)} op.-dia`}
           dotColor="bg-amber-400"
         />
         <KpiCard
-          label="Média Agentes/Dia"
-          value={fmtNum(agg.mediaAgentes, 1)}
-          sub="Agentes válidos por registro"
-          dotColor="bg-indigo-400"
+          label="Chamadas por Dia"
+          value={fmtNum(agg.chamadasPorDia, 0)}
+          sub={`${fmtNum(agg.chamadas)} chamadas em ${agg.dias} dias`}
+          dotColor="bg-violet-400"
         />
         <KpiCard
-          label="Registros Filtrados"
-          value={fmtNum(filtered.length)}
-          sub="resumo.vw_indicadores_desempenho"
-          dotColor="bg-slate-400"
+          label="Chamadas por Agente"
+          value={fmtNum(agg.chamadasPorAgente, 1)}
+          sub="Total de chamadas ÷ agentes válidos"
+          dotColor="bg-sky-400"
+        />
+        <KpiCard
+          label="Média Completadas / Agente"
+          value={fmtNum(agg.mediaCompletasPorAgente, 1)}
+          sub={`${fmtNum(agg.completas)} completas no período`}
+          dotColor="bg-emerald-400"
+        />
+        <KpiCard
+          label="Agressividade / Agente Válido"
+          value={fmtNum(agg.agressividadePorAgente, 2)}
+          sub={`Agress. média ${fmtNum(agg.agressividadeMedia, 2)} · ${fmtNum(agg.mediaAgentesValidos, 1)} op.`}
+          dotColor="bg-rose-400"
         />
       </div>
 
-      <DailyBarChart
-        series={dailySeries}
-        metric={metric}
-        onMetricChange={setMetric}
-        showCostOption={false}
+      <InteractiveBarChart
+        title="Indicadores Diários de Operadores"
+        subtitle="Passe o mouse sobre as barras para ver os indicadores de operadores no dia"
+        monthTotalLabel={`Consolidado (${fmtMonthLabel(monthFilter)})`}
+        monthTotalValue={monthHeaderValue}
+        points={chartPoints}
+        color={
+          chartMetric === "chamadasDia"
+            ? "#a78bfa"
+            : chartMetric === "chamadasAgente"
+            ? "#38bdf8"
+            : chartMetric === "completasAgente"
+            ? "#34d399"
+            : chartMetric === "abandonoAgente"
+            ? "#f59e0b"
+            : "#fb7185"
+        }
+        formatY={(v) =>
+          chartMetric === "chamadasDia" ? fmtNum(v, 0) : fmtNum(v, 1)
+        }
+        formatValue={(v) =>
+          chartMetric === "chamadasDia"
+            ? fmtNum(v, 0)
+            : chartMetric === "agressividadeAgente"
+            ? fmtNum(v, 2)
+            : fmtNum(v, 1)
+        }
+        metricSelector={
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            {(
+              [
+                { id: "chamadasDia", label: "Cham./Dia", cls: "bg-violet-400" },
+                { id: "chamadasAgente", label: "Cham./Agente", cls: "bg-sky-500" },
+                { id: "completasAgente", label: "Compl./Agente", cls: "bg-emerald-500" },
+                { id: "abandonoAgente", label: "Aband./Agente", cls: "bg-amber-400" },
+                { id: "agressividadeAgente", label: "Agress./Agente", cls: "bg-rose-400" },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setChartMetric(m.id)}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  chartMetric === m.id
+                    ? `${m.cls} text-slate-950`
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        }
       />
 
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
         <div className="p-4 border-b border-slate-800">
           <h3 className="text-sm font-semibold text-slate-100">
-            Desempenho Consolidado por Cliente
+            Produtividade de Operadores por Cliente
           </h3>
           <p className="text-xs text-slate-400">
-            Ordenado por volume de chamadas completas ({byClient.length} clientes)
-          </p>
-        </div>
-        <div className="overflow-x-auto max-h-[440px]">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="py-2.5 px-3 font-medium">Cliente</th>
-                <th className="py-2.5 px-3 font-medium">Tech(s)</th>
-                <th className="py-2.5 px-3 font-medium text-right">Dias</th>
-                <th className="py-2.5 px-3 font-medium text-right">Chamadas</th>
-                <th className="py-2.5 px-3 font-medium text-right">Completas</th>
-                <th className="py-2.5 px-3 font-medium text-right">Taxa Compl.</th>
-                <th className="py-2.5 px-3 font-medium text-right">Recusadas</th>
-                <th className="py-2.5 px-3 font-medium text-right">Abandonadas</th>
-                <th className="py-2.5 px-3 font-medium text-right">Agentes (Méd.)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70 tabular-nums">
-              {byClient.map((c) => (
-                <tr key={c.cliente} className="hover:bg-slate-950/70">
-                  <td className="py-2 px-3 font-medium text-slate-100">
-                    {c.cliente}
-                  </td>
-                  <td className="py-2 px-3 font-mono text-slate-400">
-                    {[...c.techs].join(", ")}
-                  </td>
-                  <td className="py-2 px-3 text-right">{c.dias}</td>
-                  <td className="py-2 px-3 text-right">{fmtNum(c.chamadas)}</td>
-                  <td className="py-2 px-3 text-right font-semibold text-emerald-300">
-                    {fmtNum(c.completas)}
-                  </td>
-                  <td className="py-2 px-3 text-right">
-                    {fmtPct(c.chamadas > 0 ? c.completas / c.chamadas : 0)}
-                  </td>
-                  <td className="py-2 px-3 text-right">{fmtNum(c.recusadas)}</td>
-                  <td className="py-2 px-3 text-right text-amber-300">
-                    {fmtNum(c.abandonadas)}
-                  </td>
-                  <td className="py-2 px-3 text-right">
-                    {fmtNum(c.dias > 0 ? c.agentesSum / c.dias : 0, 1)}
-                  </td>
-                </tr>
-              ))}
-              {byClient.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
-                    Nenhum cliente encontrado.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PipelinesPanel({ rows }: { rows: DesempenhoPipelineRow[] }) {
-  const latestByPipeline = useMemo(() => {
-    const map = new Map<
-      string,
-      DesempenhoPipelineRow & {
-        totalExecucoes: number;
-        somaDuracao: number;
-        sucessos: number;
-      }
-    >();
-    for (const r of rows) {
-      const existing = map.get(r.pipeline_nome);
-      const isOk = r.status.toLowerCase() === "sucesso";
-      if (!existing) {
-        map.set(r.pipeline_nome, {
-          ...r,
-          totalExecucoes: 1,
-          somaDuracao: r.duracao_segundos,
-          sucessos: isOk ? 1 : 0,
-        });
-      } else {
-        existing.totalExecucoes += 1;
-        existing.somaDuracao += r.duracao_segundos;
-        if (isOk) existing.sucessos += 1;
-      }
-    }
-    return [...map.values()].sort((a, b) =>
-      a.pipeline_nome.localeCompare(b.pipeline_nome)
-    );
-  }, [rows]);
-
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {latestByPipeline.map((p) => {
-          const ok = p.status.toLowerCase() === "sucesso";
-          const avg =
-            p.totalExecucoes > 0 ? p.somaDuracao / p.totalExecucoes : 0;
-          return (
-            <div
-              key={p.pipeline_nome}
-              className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold uppercase tracking-wide text-slate-100">
-                  {p.pipeline_nome}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
-                    ok
-                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                      : "bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                  }`}
-                >
-                  {ok ? (
-                    <CheckCircle2 className="w-3 h-3" />
-                  ) : (
-                    <XCircle className="w-3 h-3" />
-                  )}
-                  {p.status}
-                </span>
-              </div>
-              <div className="text-xs text-slate-400 tabular-nums space-y-1">
-                <div className="flex justify-between">
-                  <span>Última data ref.:</span>
-                  <span className="font-mono text-slate-200">
-                    {fmtDateBR(p.data)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Última duração:</span>
-                  <span className="text-slate-200">
-                    {fmtNum(p.duracao_segundos, 2)} s
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Duração média:</span>
-                  <span className="text-slate-200">{fmtNum(avg, 2)} s</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Taxa de sucesso:</span>
-                  <span className="text-slate-200">
-                    {p.sucessos}/{p.totalExecucoes}
-                  </span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
-        <div className="p-4 border-b border-slate-800">
-          <h3 className="text-sm font-semibold text-slate-100">
-            Histórico de Execuções das Pipelines
-          </h3>
-          <p className="text-xs text-slate-400">
-            Telemetria registrada em{" "}
-            <span className="font-mono">indicadores.desempenho_pipeline</span> (
-            {rows.length} registros)
+            {byClient.length} cliente(s) · Clique no cliente para filtrar
           </p>
         </div>
         <div className="overflow-x-auto max-h-[460px]">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 bg-slate-950 text-slate-400 border-b border-slate-800">
               <tr>
-                <th className="py-2.5 px-3 font-medium">Data Ref.</th>
-                <th className="py-2.5 px-3 font-medium">Pipeline</th>
-                <th className="py-2.5 px-3 font-medium">Status</th>
+                <th className="py-2.5 px-3 font-medium">Cliente</th>
                 <th className="py-2.5 px-3 font-medium text-right">
-                  Duração (s)
+                  Agentes Válidos (Méd.)
                 </th>
-                <th className="py-2.5 px-3 font-medium">Registrado em</th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Méd. Abandono / Agente
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Chamadas / Dia
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Chamadas / Agente
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Méd. Completadas / Agente
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  Agressividade / Agente Válido
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70 tabular-nums">
-              {rows.map((r, idx) => {
-                const ok = r.status.toLowerCase() === "sucesso";
-                return (
-                  <tr
-                    key={`${r.data}-${r.pipeline_nome}-${idx}`}
-                    className="hover:bg-slate-950/70"
-                  >
-                    <td className="py-2 px-3 font-mono">{fmtDateBR(r.data)}</td>
-                    <td className="py-2 px-3 font-semibold uppercase text-slate-200">
-                      {r.pipeline_nome}
-                    </td>
-                    <td className="py-2 px-3">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-xs ${
-                          ok
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : "bg-rose-500/15 text-rose-300"
-                        }`}
-                      >
-                        {r.status}
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono">
-                      {fmtNum(r.duracao_segundos, 2)}
-                    </td>
-                    <td className="py-2 px-3 font-mono text-slate-400">
-                      {r.criado_em
-                        ? new Date(r.criado_em).toLocaleString("pt-BR")
-                        : "—"}
-                    </td>
-                  </tr>
-                );
-              })}
-              {rows.length === 0 && (
+              {byClient.map((c) => (
+                <tr
+                  key={c.cliente}
+                  onClick={() =>
+                    setClientFilter((prev) =>
+                      prev === c.cliente ? "ALL" : c.cliente
+                    )
+                  }
+                  className="hover:bg-slate-950/70 cursor-pointer"
+                >
+                  <td className="py-2 px-3 font-medium text-slate-100">
+                    {c.cliente}
+                  </td>
+                  <td className="py-2 px-3 text-right">
+                    {fmtNum(c.mediaAgentes, 1)}
+                  </td>
+                  <td className="py-2 px-3 text-right text-amber-300">
+                    {fmtNum(c.mediaAbandonoPorAgente, 2)}
+                  </td>
+                  <td className="py-2 px-3 text-right text-violet-300">
+                    {fmtNum(c.chamadasPorDia, 0)}
+                  </td>
+                  <td className="py-2 px-3 text-right text-sky-300">
+                    {fmtNum(c.chamadasPorAgente, 1)}
+                  </td>
+                  <td className="py-2 px-3 text-right font-semibold text-emerald-300">
+                    {fmtNum(c.mediaCompletasPorAgente, 1)}
+                  </td>
+                  <td className="py-2 px-3 text-right text-rose-300">
+                    {fmtNum(c.agressividadePorAgente, 2)}
+                  </td>
+                </tr>
+              ))}
+              {byClient.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-slate-400">
-                    Nenhuma execução registrada.
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                    Nenhum registro encontrado.
                   </td>
                 </tr>
               )}
@@ -1378,6 +2213,9 @@ function PipelinesPanel({ rows }: { rows: DesempenhoPipelineRow[] }) {
   );
 }
 
+/* ============================================================================
+ * COMPONENTE PRINCIPAL (3 ABAS)
+ * ==========================================================================*/
 export default function DashboardClient({ initialData }: Props) {
   const [data, setData] = useState<DashboardPayload>(initialData);
   const [tab, setTab] = useState<TabId>("operadoras");
@@ -1405,25 +2243,21 @@ export default function DashboardClient({ initialData }: Props) {
     id: TabId;
     label: string;
     icon: React.ReactNode;
-    count: number;
   }[] = [
     {
       id: "operadoras",
-      label: "Operadoras",
+      label: "1. Operadoras",
       icon: <Server className="w-3.5 h-3.5" />,
-      count: data.operadoras.length,
     },
     {
-      id: "discadores",
-      label: "Discadores",
+      id: "discador",
+      label: "2. Dados Discador",
       icon: <PhoneCall className="w-3.5 h-3.5" />,
-      count: data.discadores.length,
     },
     {
-      id: "pipelines",
-      label: "Pipelines",
-      icon: <Activity className="w-3.5 h-3.5" />,
-      count: data.pipelines.length,
+      id: "operadores",
+      label: "3. Dados Discador Operadores",
+      icon: <Users className="w-3.5 h-3.5" />,
     },
   ];
 
@@ -1436,7 +2270,7 @@ export default function DashboardClient({ initialData }: Props) {
               Rivex Dashboard
             </h1>
             <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              Supabase Live
+              PostgreSQL Local · SUP-VICTOR
             </span>
           </div>
           <p className="text-xs text-slate-400 mt-1">
@@ -1444,7 +2278,7 @@ export default function DashboardClient({ initialData }: Props) {
             <span className="font-mono text-slate-200">
               {new Date(data.carregadoEm).toLocaleString("pt-BR")}
             </span>{" "}
-            · Execução automática diária às 06:00 BRT
+            · Coleta automática local às 06:00 BRT
           </p>
         </div>
 
@@ -1481,24 +2315,24 @@ export default function DashboardClient({ initialData }: Props) {
             >
               {t.icon}
               <span>{t.label}</span>
-              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                {fmtNum(t.count)}
-              </span>
             </button>
           );
         })}
       </nav>
 
-      {tab === "operadoras" && (
-        <OperadorasPanel
-          rows={data.operadoras}
-          operadorasDisponiveis={data.operadorasDisponiveis}
+      {tab === "operadoras" && <OperadorasPanel rows={data.operadoras} />}
+
+      {tab === "discador" && (
+        <DadosDiscadorPanel
+          rows={data.discadores}
+          operadoras={data.operadoras}
+          equipeTechParticular={data.equipeTechParticular}
         />
       )}
 
-      {tab === "discadores" && <DiscadoresPanel rows={data.discadores} />}
-
-      {tab === "pipelines" && <PipelinesPanel rows={data.pipelines} />}
+      {tab === "operadores" && (
+        <DadosDiscadorOperadoresPanel rows={data.discadores} />
+      )}
     </div>
   );
 }

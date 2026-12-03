@@ -46,10 +46,16 @@ export interface DesempenhoPipelineRow {
   criado_em: string;
 }
 
+export interface EquipeTechParticular {
+  tech: number;
+  nome_exibicao: string;
+}
+
 export interface DashboardPayload {
   operadoras: OperadoraRow[];
   operadorasDisponiveis: string[];
   discadores: IndicadoresDesempenhoRow[];
   pipelines: DesempenhoPipelineRow[];
+  equipeTechParticular: Record<string, EquipeTechParticular>;
   carregadoEm: string;
 }
